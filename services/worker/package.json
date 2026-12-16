@@ -1,0 +1,18 @@
+{
+  "name": "@agent-platform/worker",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "start": "tsx src/worker.ts",
+    "test": "tsx --test src/workflow.test.ts"
+  },
+  "dependencies": {
+    "@temporalio/client": "^1.11.8",
+    "@temporalio/worker": "^1.11.8",
+    "@temporalio/workflow": "^1.11.8"
+  },
+  "devDependencies": {
+    "@temporalio/testing": "^1.11.8",
+    "tsx": "^4.19.2"
+  }
+}

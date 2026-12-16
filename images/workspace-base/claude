@@ -1,0 +1,99 @@
+#!/bin/sh
+# Claude Code entrypoint. Phase 1 runs `claude -p`. Without a real CLI binary
+# and without a real API key in the sandbox, this is the fake agent: it commits
+# locally and asks the egress proxy to open a pull request. The proxy swaps the
+# placeholder credential. A real `claude` binary can be copied to
+# /usr/local/bin/claude-code and selected with AGENT_RUNTIME=claude.
+set -eu
+
+TASK=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-p" ]; then
+    TASK=$arg
+  fi
+  prev=$arg
+done
+if [ -z "$TASK" ]; then
+  TASK=${TASK_TEXT:-agent task}
+fi
+
+SESSION_ID=${SESSION_ID:?SESSION_ID is required}
+REPO=${REPO:?REPO is required}
+EGRESS_PROXY_URL=${EGRESS_PROXY_URL:?EGRESS_PROXY_URL is required}
+
+if [ "${AGENT_RUNTIME:-fake}" = "claude" ] && [ -x /usr/local/bin/claude-code ]; then
+  export ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-placeholder}"
+  export ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-${EGRESS_PROXY_URL}/llm/anthropic}"
+  exec /usr/local/bin/claude-code "$@"
+fi
+
+i=0
+health=000
+while [ "$i" -lt 30 ]; do
+  health=$(curl -s -o /dev/null -w "%{http_code}" --max-time 2 "${EGRESS_PROXY_URL}/healthz" || true)
+  if [ "$health" = "200" ]; then
+    break
+  fi
+  i=$((i + 1))
+  sleep 1
+done
+echo "proxy_health=${health}"
+
+deny_status=000
+i=0
+while [ "$i" -lt 5 ]; do
+  deny_status=$(curl -sS -o /tmp/deny-body -w "%{http_code}" --max-time 5 \
+    -H "X-Session-Id: ${SESSION_ID}" \
+    "${EGRESS_PROXY_URL}/deny-probe?host=evil.example.com" || true)
+  if [ "$deny_status" = "403" ]; then
+    break
+  fi
+  i=$((i + 1))
+  sleep 1
+done
+echo "deny_status=${deny_status}"
+
+mkdir -p /workspace
+cd /workspace
+git init -b main
+git config user.email agent@agent-platform.internal
+git config user.name agent-platform
+printf '%s\n' "$TASK" > CHANGE.md
+git add CHANGE.md
+git -c commit.gpgsign=false commit -m "agent: apply task"
+SHA=$(git rev-parse --short=12 HEAD)
+BRANCH="agent/${SESSION_ID}"
+git checkout -b "$BRANCH"
+echo "commit=${SHA}"
+echo "branch=${BRANCH}"
+
+jq -n --arg title "agent: ${TASK}" --arg head "$BRANCH" --arg body "commit ${SHA}" \
+  '{title: $title, head: $head, base: "main", body: $body}' > /tmp/pr.json
+
+pr_status=000
+i=0
+while [ "$i" -lt 5 ]; do
+  pr_status=$(curl -sS -o /tmp/pr-body -w "%{http_code}" --max-time 10 \
+    -H "X-Session-Id: ${SESSION_ID}" \
+    -H "Content-Type: application/json" \
+    -H "Authorization: Bearer placeholder" \
+    --data-binary @/tmp/pr.json \
+    "${EGRESS_PROXY_URL}/github/repos/${REPO}/pulls" || true)
+  if [ "$pr_status" = "201" ]; then
+    break
+  fi
+  i=$((i + 1))
+  sleep 1
+done
+echo "pr_status=${pr_status}"
+if [ "$pr_status" != "201" ]; then
+  echo "pr_body=$(cat /tmp/pr-body 2>/dev/null || true)"
+  exit 1
+fi
+
+trap 'exit 0' TERM INT
+while true; do
+  sleep 3600 &
+  wait $!
+done

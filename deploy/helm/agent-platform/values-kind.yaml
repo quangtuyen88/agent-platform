@@ -1,0 +1,50 @@
+# Local kind. gVisor is optional; the default kind node uses runc.
+# Headless so the sidecar reaches the proxy by pod IP when kube-proxy cannot
+# install iptables rules (missing xt_statistic on some kernels).
+serviceHeadless: true
+# devToken is a local mock fixture, not a credential for GitHub or AWS.
+createDevToken: true
+devToken: kind-fixture-token
+
+web:
+  enabled: false
+worker:
+  enabled: false
+slack:
+  enabled: false
+launcher:
+  enabled: false
+llmGateway:
+  enabled: false
+mockGithub:
+  enabled: true
+
+egress:
+  enabled: true
+  standalone: true
+  githubUpstream: http://mock-github.agent-platform.svc.cluster.local:8080
+  secretBackend: env
+  controlPlaneURL: ""
+
+sandbox:
+  runtimeClassName: ""
+  relay: sidecar
+  resources:
+    cpu: 200m
+    memory: 256Mi
+    ephemeralStorage: 1Gi
+
+runtimeClass:
+  enabled: false
+
+warmPool:
+  enabled: false
+
+ingress:
+  enabled: false
+
+networkPolicy:
+  enabled: true
+
+securityGroupPolicy:
+  enabled: false

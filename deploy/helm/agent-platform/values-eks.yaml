@@ -1,0 +1,75 @@
+# Production overlay for Amazon EKS. Fill account-specific values at deploy time
+# with --set. Do not put secret values in this file.
+web:
+  enabled: true
+worker:
+  enabled: true
+slack:
+  enabled: true
+launcher:
+  enabled: true
+llmGateway:
+  enabled: true
+mockGithub:
+  enabled: false
+createDevToken: false
+
+images:
+  egressProxy: 000000000000.dkr.ecr.us-west-2.amazonaws.com/agent-platform/egress-proxy:0.1.0
+  llmGateway: 000000000000.dkr.ecr.us-west-2.amazonaws.com/agent-platform/llm-gateway:0.1.0
+  workspace: 000000000000.dkr.ecr.us-west-2.amazonaws.com/agent-platform/workspace-base:0.1.0
+  web: 000000000000.dkr.ecr.us-west-2.amazonaws.com/agent-platform/web:0.1.0
+  worker: 000000000000.dkr.ecr.us-west-2.amazonaws.com/agent-platform/worker:0.1.0
+  slack: 000000000000.dkr.ecr.us-west-2.amazonaws.com/agent-platform/slack-gateway:0.1.0
+  launcher: 000000000000.dkr.ecr.us-west-2.amazonaws.com/agent-platform/sandbox-launcher:0.1.0
+
+egress:
+  standalone: false
+  secretBackend: aws
+  githubUpstream: https://api.github.com
+  anthropicUpstream: https://api.anthropic.com
+  controlPlaneURL: http://web.agent-platform.svc.cluster.local:3000
+  githubAppId: ""
+  githubAppClientId: ""
+  githubAppPrivateKeySecretId: agent-platform/github-app-private-key
+  githubAppClientSecretId: agent-platform/github-app-client-secret
+
+sandbox:
+  runtimeClassName: gvisor
+  relay: sidecar
+  ttlSeconds: 14400
+  resources:
+    cpu: "2"
+    memory: 8Gi
+    ephemeralStorage: 20Gi
+
+runtimeClass:
+  enabled: true
+  name: gvisor
+  handler: gvisor
+
+warmPool:
+  enabled: true
+  replicas: 1
+
+ingress:
+  enabled: true
+  className: alb
+  scheme: internal
+  host: agent.internal.example.com
+  certificateArn: ""
+
+networkPolicy:
+  enabled: true
+
+serviceAccount:
+  egressProxy:
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/agent-platform-egress-proxy
+
+securityGroupPolicy:
+  enabled: true
+  sandboxPodSecurityGroupId: sg-00000000000000000
+
+temporal:
+  address: temporal-frontend.temporal.svc.cluster.local:7233

@@ -1,0 +1,21 @@
+# Information classes. Names and group strings are examples, not a company directory.
+# Phase 1 enables only "internal". Confidential stays in the catalog and fails closed.
+classes:
+  - id: internal
+    rank: 10
+    description: Company-internal data. Approved external model APIs through the egress proxy.
+    enabled: true
+    tools: [github, ci-readonly, docs-mcp]
+    viewers: group:all-employees
+    egress_policy: internal-default
+    model_route: external-approved
+    allowed_models: [claude-sonnet, claude-haiku]
+  - id: confidential
+    rank: 20
+    description: Sensitive data. Disabled until a local model route exists.
+    enabled: false
+    tools: [github, ci-readonly, docs-mcp, prod-logs-mcp, data-platform-mcp]
+    viewers: group:confidential-cleared
+    egress_policy: confidential-minimal
+    model_route: local
+    allowed_models: []

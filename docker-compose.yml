@@ -1,0 +1,140 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: agent
+      POSTGRES_PASSWORD: agent
+      POSTGRES_DB: agent_platform
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent -d agent_platform"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  temporal:
+    image: temporalio/auto-setup:1.25.2
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB: postgres12
+      DB_PORT: 5432
+      POSTGRES_USER: agent
+      POSTGRES_PWD: agent
+      POSTGRES_SEEDS: postgres
+      DYNAMIC_CONFIG_FILE_PATH: config/dynamicconfig/development-sql.yaml
+    ports:
+      - "7233:7233"
+
+  temporal-ui:
+    image: temporalio/ui:2.31.2
+    depends_on:
+      - temporal
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+    ports:
+      - "8088:8080"
+
+  mock-github:
+    build:
+      context: .
+      dockerfile: tests/mock-github/Dockerfile
+    environment:
+      EXPECTED_GITHUB_TOKEN: kind-fixture-token
+    ports:
+      - "18080:8080"
+
+  egress-proxy:
+    build:
+      context: .
+      dockerfile: services/egress-proxy/Dockerfile
+    environment:
+      EGRESS_STANDALONE: "1"
+      GITHUB_UPSTREAM: http://mock-github:8080
+      GITHUB_TOKEN_FOR_PROXY: kind-fixture-token
+      INTERNAL_API_TOKEN: dev-only-not-a-secret
+      LISTEN: ":8080"
+    depends_on:
+      - mock-github
+    ports:
+      - "8080:8080"
+
+  llm-gateway:
+    build:
+      context: .
+      dockerfile: services/llm-gateway/Dockerfile
+    environment:
+      LISTEN: ":8081"
+    ports:
+      - "8081:8081"
+
+  oidc-stub:
+    image: node:22-alpine
+    working_dir: /app
+    volumes:
+      - .:/app
+    command: ["node", "--experimental-strip-types", "apps/oidc-stub/src/server.ts"]
+    environment:
+      PORT: "3200"
+      OIDC_ISSUER: http://127.0.0.1:3200
+    ports:
+      - "3200:3200"
+
+  web:
+    image: node:22-alpine
+    working_dir: /app
+    volumes:
+      - .:/app
+    command: ["npm", "run", "dev", "-w", "@agent-platform/web"]
+    environment:
+      DATABASE_URL: postgres://agent:agent@postgres:5432/agent_platform?sslmode=disable
+      TEMPORAL_ADDRESS: temporal:7233
+      OIDC_ISSUER: http://127.0.0.1:3200
+      WEB_ORIGIN: http://127.0.0.1:3000
+      INTERNAL_API_TOKEN: dev-only-not-a-secret
+      DEV_AUTH: "1"
+      GITHUB_APP_MODE: mock
+      ANTHROPIC_KEY_MODE: mock
+      MIGRATE_ON_START: "1"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      temporal:
+        condition: service_started
+    ports:
+      - "3000:3000"
+
+  worker:
+    image: node:22-alpine
+    working_dir: /app
+    volumes:
+      - .:/app
+    command: ["npm", "run", "start", "-w", "@agent-platform/worker"]
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      API_BASE_URL: http://web:3000
+      LAUNCHER_BASE_URL: http://sandbox-launcher:8082
+      EGRESS_BASE_URL: http://egress-proxy:8080
+      INTERNAL_API_TOKEN: dev-only-not-a-secret
+    depends_on:
+      - temporal
+      - web
+
+  slack-gateway:
+    image: node:22-alpine
+    working_dir: /app
+    volumes:
+      - .:/app
+    command: ["npm", "run", "start", "-w", "@agent-platform/slack-gateway"]
+    environment:
+      PORT: "3001"
+      API_BASE_URL: http://web:3000
+      INTERNAL_API_TOKEN: dev-only-not-a-secret
+      SLACK_DEV_MODE: "1"
+      SLACK_SIGNING_SECRET: dev-only-not-a-secret
+    depends_on:
+      - web
+    ports:
+      - "3001:3001"

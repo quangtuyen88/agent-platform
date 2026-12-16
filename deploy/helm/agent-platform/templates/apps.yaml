@@ -1,0 +1,321 @@
+{{- if .Values.web.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: {{ .Values.namespace }}
+  labels:
+    app.kubernetes.io/name: web
+spec:
+  replicas: {{ .Values.web.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: web
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: web
+    spec:
+      containers:
+      - name: web
+        image: {{ .Values.images.web }}
+        ports:
+        - name: http
+          containerPort: 3000
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.database.secretName }}
+              key: url
+        - name: INTERNAL_API_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: {{ ternary "egress-proxy-dev" "agent-platform-internal" .Values.createDevToken }}
+              key: {{ ternary "internal-token" "token" .Values.createDevToken }}
+        - name: TEMPORAL_ADDRESS
+          value: {{ .Values.temporal.address | quote }}
+        - name: OIDC_ISSUER
+          value: {{ .Values.ingress.host | printf "https://%s" | quote }}
+        readinessProbe:
+          httpGet:
+            path: /api/healthz
+            port: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: {{ .Values.namespace }}
+spec:
+  selector:
+    app.kubernetes.io/name: web
+  ports:
+  - name: http
+    port: 3000
+    targetPort: http
+{{- end }}
+{{- if .Values.worker.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: {{ .Values.namespace }}
+  labels:
+    app.kubernetes.io/name: worker
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker
+    spec:
+      containers:
+      - name: worker
+        image: {{ .Values.images.worker }}
+        env:
+        - name: TEMPORAL_ADDRESS
+          value: {{ .Values.temporal.address | quote }}
+        - name: INTERNAL_API_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: {{ ternary "egress-proxy-dev" "agent-platform-internal" .Values.createDevToken }}
+              key: {{ ternary "internal-token" "token" .Values.createDevToken }}
+        - name: API_BASE_URL
+          value: http://web.{{ .Values.namespace }}.svc.cluster.local:3000
+        - name: LAUNCHER_BASE_URL
+          value: http://sandbox-launcher.{{ .Values.namespace }}.svc.cluster.local:8082
+        - name: EGRESS_BASE_URL
+          value: http://egress-proxy.{{ .Values.namespace }}.svc.cluster.local:8080
+{{- end }}
+{{- if .Values.slack.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: slack-gateway
+  namespace: {{ .Values.namespace }}
+  labels:
+    app.kubernetes.io/name: slack-gateway
+spec:
+  replicas: {{ .Values.slack.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: slack-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: slack-gateway
+    spec:
+      containers:
+      - name: slack-gateway
+        image: {{ .Values.images.slack }}
+        ports:
+        - name: http
+          containerPort: 3001
+        env:
+        - name: API_BASE_URL
+          value: http://web.{{ .Values.namespace }}.svc.cluster.local:3000
+        - name: INTERNAL_API_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: {{ ternary "egress-proxy-dev" "agent-platform-internal" .Values.createDevToken }}
+              key: {{ ternary "internal-token" "token" .Values.createDevToken }}
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: slack-gateway
+  namespace: {{ .Values.namespace }}
+spec:
+  selector:
+    app.kubernetes.io/name: slack-gateway
+  ports:
+  - name: http
+    port: 3001
+    targetPort: http
+{{- end }}
+{{- if .Values.launcher.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandbox-launcher
+  namespace: {{ .Values.namespace }}
+  labels:
+    app.kubernetes.io/name: sandbox-launcher
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sandbox-launcher
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sandbox-launcher
+    spec:
+      serviceAccountName: sandbox-launcher
+      containers:
+      - name: sandbox-launcher
+        image: {{ .Values.images.launcher }}
+        args: ["serve"]
+        ports:
+        - name: http
+          containerPort: 8082
+        env:
+        - name: LISTEN
+          value: ":8082"
+        - name: SANDBOX_NAMESPACE
+          value: {{ .Values.sandboxNamespace | quote }}
+        - name: WORKSPACE_IMAGE
+          value: {{ .Values.images.workspace | quote }}
+        - name: RUNTIME_CLASS_NAME
+          value: {{ .Values.sandbox.runtimeClassName | quote }}
+        - name: EGRESS_RELAY
+          value: {{ .Values.sandbox.relay | quote }}
+        - name: INTERNAL_API_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: {{ ternary "egress-proxy-dev" "agent-platform-internal" .Values.createDevToken }}
+              key: {{ ternary "internal-token" "token" .Values.createDevToken }}
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandbox-launcher
+  namespace: {{ .Values.namespace }}
+spec:
+  selector:
+    app.kubernetes.io/name: sandbox-launcher
+  ports:
+  - name: http
+    port: 8082
+    targetPort: http
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sandbox-launcher
+  namespace: {{ .Values.namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sandbox-launcher
+  namespace: {{ .Values.sandboxNamespace }}
+rules:
+- apiGroups: ["agents.x-k8s.io"]
+  resources: ["sandboxes"]
+  verbs: ["get", "list", "watch", "create", "delete"]
+- apiGroups: [""]
+  resources: ["pods", "pods/log"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sandbox-launcher
+  namespace: {{ .Values.sandboxNamespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sandbox-launcher
+subjects:
+- kind: ServiceAccount
+  name: sandbox-launcher
+  namespace: {{ .Values.namespace }}
+{{- end }}
+{{- if and .Values.ingress.enabled .Values.web.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: agent-platform
+  namespace: {{ .Values.namespace }}
+  annotations:
+    alb.ingress.kubernetes.io/scheme: {{ .Values.ingress.scheme | quote }}
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/healthcheck-path: /api/healthz
+    {{- if .Values.ingress.certificateArn }}
+    alb.ingress.kubernetes.io/certificate-arn: {{ .Values.ingress.certificateArn | quote }}
+    {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  rules:
+  - host: {{ .Values.ingress.host }}
+    http:
+      paths:
+      - path: /slack
+        pathType: Prefix
+        backend:
+          service:
+            name: slack-gateway
+            port:
+              number: 3001
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: web
+            port:
+              number: 3000
+{{- end }}
+{{- if .Values.warmPool.enabled }}
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: coding-agent
+  namespace: {{ .Values.sandboxNamespace }}
+spec:
+  service: false
+  networkPolicyManagement: Unmanaged
+  envVarsInjectionPolicy: Allowed
+  podTemplate:
+    metadata:
+      labels:
+        agent-platform.io/sandbox: "true"
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      serviceAccountName: {{ .Values.sandbox.serviceAccount }}
+      {{- if .Values.sandbox.runtimeClassName }}
+      runtimeClassName: {{ .Values.sandbox.runtimeClassName }}
+      {{- end }}
+      containers:
+      - name: agent
+        image: {{ .Values.images.workspace }}
+        resources:
+          limits:
+            cpu: {{ .Values.sandbox.resources.cpu | quote }}
+            memory: {{ .Values.sandbox.resources.memory }}
+            ephemeral-storage: {{ .Values.sandbox.resources.ephemeralStorage }}
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: coding-agent
+  namespace: {{ .Values.sandboxNamespace }}
+spec:
+  replicas: {{ .Values.warmPool.replicas }}
+  sandboxTemplateRef:
+    name: coding-agent
+{{- end }}

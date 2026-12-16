@@ -1,0 +1,14 @@
+# Static egress allowlist. Deny by default: a host that is not listed is refused.
+# Match is exact on host (no suffix wildcards) plus port, method, and path prefix.
+policies:
+  internal-default:
+    - host: api.github.com
+      port: 443
+      methods: [GET, POST, PATCH, PUT]
+      path_prefix: /repos/
+    - host: api.anthropic.com
+      port: 443
+      methods: [POST]
+      path_prefix: /v1/
+  confidential-minimal:
+    []

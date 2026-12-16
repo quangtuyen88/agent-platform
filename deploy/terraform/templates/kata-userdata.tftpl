@@ -1,0 +1,30 @@
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="BOUNDARY"
+
+--BOUNDARY
+Content-Type: application/node.eks.aws
+
+---
+apiVersion: node.eks.aws/v1alpha1
+kind: NodeConfig
+spec:
+  cluster:
+    name: ${cluster_name}
+    apiServerEndpoint: ${api_server_endpoint}
+    certificateAuthority: ${certificate_authority}
+    cidr: ${service_cidr}
+
+--BOUNDARY
+Content-Type: text/x-shellscript; charset="us-ascii"
+
+#!/bin/bash
+set -euxo pipefail
+# Placeholder for the Kata spike. Metal instances expose /dev/kvm.
+# Do not enable this node group until the runtime install is pinned and tested.
+if [ ! -e /dev/kvm ]; then
+  echo "Kata needs /dev/kvm; this AMI did not expose it" >&2
+  exit 1
+fi
+echo "Kata install is intentionally not automated in Phase 1" >&2
+exit 1
+--BOUNDARY--

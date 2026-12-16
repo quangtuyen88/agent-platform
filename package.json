@@ -1,0 +1,15 @@
+{
+  "name": "agent-platform",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "services/worker",
+    "apps/web",
+    "apps/slack-gateway",
+    "apps/oidc-stub"
+  ],
+  "scripts": {
+    "test": "npm run test --workspaces --if-present",
+    "test:unit": "npm run test -w @agent-platform/policy -w @agent-platform/agent-runtime -w @agent-platform/session -w @agent-platform/slack-gateway -w @agent-platform/oidc-stub"
+  }
+}

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: agent-platform
+description: Phase 1 control plane and sandbox policy for the internal coding-agent platform.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

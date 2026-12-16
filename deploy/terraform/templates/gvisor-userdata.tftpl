@@ -1,0 +1,41 @@
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="BOUNDARY"
+
+--BOUNDARY
+Content-Type: application/node.eks.aws
+
+---
+apiVersion: node.eks.aws/v1alpha1
+kind: NodeConfig
+spec:
+  cluster:
+    name: ${cluster_name}
+    apiServerEndpoint: ${api_server_endpoint}
+    certificateAuthority: ${certificate_authority}
+    cidr: ${service_cidr}
+
+--BOUNDARY
+Content-Type: text/x-shellscript; charset="us-ascii"
+
+#!/bin/bash
+set -euxo pipefail
+# Amazon Linux 2023, not Bottlerocket: Bottlerocket's read-only root cannot
+# install runsc from user data. Pin RUNSC_VERSION before production use.
+ARCH="$(uname -m)"
+case "$ARCH" in
+  x86_64) GARCH=x86_64 ;;
+  aarch64) GARCH=aarch64 ;;
+  *) echo "unsupported arch $ARCH" >&2; exit 1 ;;
+esac
+curl -fsSL -o /usr/local/bin/runsc "https://storage.googleapis.com/gvisor/releases/release/${runsc_version}/$${GARCH}/runsc"
+chmod 0755 /usr/local/bin/runsc
+mkdir -p /etc/containerd/config.d
+cat >/etc/containerd/config.d/gvisor.toml <<'EOF'
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.gvisor]
+  runtime_type = "io.containerd.runc.v2"
+  [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.gvisor.options]
+    BinaryName = "/usr/local/bin/runsc"
+    SystemdCgroup = true
+EOF
+systemctl restart containerd
+--BOUNDARY--

@@ -1,0 +1,88 @@
+namespace: agent-platform
+sandboxNamespace: sandboxes
+# Headless services skip kube-proxy. Kind on a kernel without xt_statistic
+# cannot program ClusterIP rules. EKS leaves this false.
+serviceHeadless: false
+
+createDevToken: false
+devToken: dev-only-not-a-secret
+
+images:
+  egressProxy: agent-platform/egress-proxy:dev
+  llmGateway: agent-platform/llm-gateway:dev
+  mockGithub: agent-platform/mock-github:dev
+  workspace: agent-platform/workspace-base:dev
+  web: agent-platform/web:dev
+  worker: agent-platform/worker:dev
+  slack: agent-platform/slack-gateway:dev
+  launcher: agent-platform/sandbox-launcher:dev
+
+web:
+  enabled: true
+  replicas: 1
+worker:
+  enabled: true
+  replicas: 1
+slack:
+  enabled: true
+  replicas: 1
+launcher:
+  enabled: true
+llmGateway:
+  enabled: true
+egress:
+  enabled: true
+  standalone: false
+  githubUpstream: https://api.github.com
+  anthropicUpstream: https://api.anthropic.com
+  secretBackend: env
+  controlPlaneURL: http://web.agent-platform.svc.cluster.local:3000
+  githubAppId: ""
+  githubAppClientId: ""
+  githubAppPrivateKeySecretId: agent-platform/github-app-private-key
+  githubAppClientSecretId: agent-platform/github-app-client-secret
+mockGithub:
+  enabled: false
+
+sandbox:
+  runtimeClassName: gvisor
+  relay: sidecar
+  ttlSeconds: 14400
+  serviceAccount: sandbox
+  resources:
+    cpu: "2"
+    memory: 8Gi
+    ephemeralStorage: 20Gi
+
+warmPool:
+  enabled: false
+  replicas: 0
+
+ingress:
+  enabled: false
+  className: alb
+  scheme: internal
+  host: agent.internal.example.com
+  certificateArn: ""
+
+networkPolicy:
+  enabled: true
+
+runtimeClass:
+  enabled: false
+  name: gvisor
+  handler: gvisor
+
+serviceAccount:
+  egressProxy:
+    annotations: {}
+
+securityGroupPolicy:
+  enabled: false
+  sandboxPodSecurityGroupId: ""
+
+database:
+  secretName: agent-platform-db
+
+temporal:
+  address: temporal-frontend.temporal.svc.cluster.local:7233
