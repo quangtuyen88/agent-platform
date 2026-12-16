@@ -6,7 +6,9 @@
     "services/worker",
     "apps/web",
     "apps/slack-gateway",
-    "apps/oidc-stub"
+    "apps/oidc-stub",
+    "apps/webhook-gateway",
+    "services/mcp-server"
   ],
   "scripts": {
     "test": "npm run test --workspaces --if-present",

@@ -5,16 +5,21 @@
   "scripts": {
     "dev": "next dev --port 3000",
     "build": "next build",
-    "start": "next start --port 3000"
+    "start": "next start --port 3000",
+    "test": "node --experimental-strip-types --test lib/proxy-grant.test.ts"
   },
   "dependencies": {
     "@agent-platform/api-types": "0.1.0",
     "@agent-platform/db": "0.1.0",
+    "@agent-platform/kpi": "0.1.0",
+    "@agent-platform/oidc": "0.1.0",
     "@agent-platform/policy": "0.1.0",
+    "@agent-platform/preview": "0.1.0",
     "@agent-platform/session": "0.1.0",
+    "@agent-platform/terminal": "0.1.0",
     "@temporalio/client": "^1.11.8",
     "jose": "^5.9.6",
-    "next": "^15.1.6",
+    "next": "16.5.2",
     "pg": "^8.13.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

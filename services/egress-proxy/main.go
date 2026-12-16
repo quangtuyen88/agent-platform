@@ -81,14 +81,15 @@ func main() {
 		control = &egress.HTTPControlPlane{BaseURL: base, Token: os.Getenv("INTERNAL_API_TOKEN")}
 	}
 	proxy := egress.New(egress.Config{
-		Policy:            set,
-		Resolver:          resolver,
-		Control:           control,
-		GitHubUpstream:    env("GITHUB_UPSTREAM", "https://api.github.com"),
-		AnthropicUpstream: env("ANTHROPIC_UPSTREAM", "https://api.anthropic.com"),
-		LLMGatewayURL:     os.Getenv("LLM_GATEWAY_URL"),
-		InternalToken:     os.Getenv("INTERNAL_API_TOKEN"),
-		Standalone:        os.Getenv("EGRESS_STANDALONE") == "1",
+		Policy:             set,
+		Resolver:           resolver,
+		Control:            control,
+		GitHubUpstream:     env("GITHUB_UPSTREAM", "https://api.github.com"),
+		AnthropicUpstream:  env("ANTHROPIC_UPSTREAM", "https://api.anthropic.com"),
+		LLMGatewayURL:      os.Getenv("LLM_GATEWAY_URL"),
+		LocalModelUpstream: os.Getenv("LOCAL_MODEL_UPSTREAM"),
+		InternalToken:      os.Getenv("INTERNAL_API_TOKEN"),
+		Standalone:         os.Getenv("EGRESS_STANDALONE") == "1",
 	})
 	addr := env("LISTEN", ":8080")
 	server := &http.Server{Addr: addr, Handler: proxy, ReadHeaderTimeout: 5 * time.Second}

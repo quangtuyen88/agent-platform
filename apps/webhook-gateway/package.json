@@ -1,0 +1,7 @@
+{
+  "name": "@agent-platform/webhook-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --experimental-strip-types --test src/verify.test.ts" }
+}

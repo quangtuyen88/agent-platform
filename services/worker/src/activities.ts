@@ -4,7 +4,8 @@ export interface WorkspaceRef {
 }
 
 export interface RunResult {
-  prUrl: string;
+  prUrl?: string;
+  status?: "completed" | "waiting_approval";
 }
 
 const api = () => process.env.API_BASE_URL ?? "http://127.0.0.1:3000";
@@ -82,6 +83,22 @@ export async function mirror(input: { sessionId: string; slackThread?: string },
     body: JSON.stringify({ prUrl, slackThread: input.slackThread ?? null }),
   });
   if (!response.ok) throw new Error(`mirror ${response.status}`);
+}
+
+export async function applyApproval(sessionId: string, payload: string): Promise<void> {
+  const response = await internal(`${api()}/internal/sessions/${sessionId}/approval`, {
+    method: "POST",
+    body: payload || "{}",
+  });
+  if (!response.ok) throw new Error(`applyApproval ${response.status}`);
+}
+
+export async function changeOwner(sessionId: string, ownerId: string): Promise<void> {
+  const response = await internal(`${api()}/internal/sessions/${sessionId}/owner`, {
+    method: "POST",
+    body: JSON.stringify({ ownerId }),
+  });
+  if (!response.ok) throw new Error(`changeOwner ${response.status}`);
 }
 
 export async function deleteWorkspace(workspace: WorkspaceRef): Promise<void> {

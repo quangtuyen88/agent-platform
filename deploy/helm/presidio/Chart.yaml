@@ -1,0 +1,6 @@
+apiVersion: v2
+name: presidio
+description: Optional Microsoft Presidio analyzer used by the llm-gateway before an external model call.
+type: application
+version: 0.1.0
+appVersion: "2.2"

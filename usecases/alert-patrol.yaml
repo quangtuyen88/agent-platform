@@ -1,0 +1,15 @@
+name: alert-patrol
+agent: openhands
+principal: sa:alert-patrol
+env_profile: light
+info_class: confidential
+runtime: openhands
+tools: [github, prod-logs-mcp]
+skills: [alert-patrol]
+trigger:
+  kind: event
+  source: alertmanager
+  event: firing
+  filter: event.commonLabels.severity in ["critical", "warning"]
+launch_limit: { count: 20, window: 24h }
+summary: Read-only patrol of production alerts. Confidential sessions stay on the in-VPC model.

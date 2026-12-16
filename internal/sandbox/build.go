@@ -42,6 +42,7 @@ type Request struct {
 	InfoClass        string
 	Image            string
 	Runtime          string
+	Skills           []string
 	RuntimeClassName string
 	TTL              time.Duration
 	ProxyServiceDNS  string
@@ -107,15 +108,14 @@ func Build(req Request) (map[string]any, []byte, error) {
 	if req.Relay == "sidecar" {
 		egressURL = "http://127.0.0.1:15001"
 	}
+	command, args := agentCommand(req.Runtime, req.Task)
 	falseVal := false
 	agent := map[string]any{
 		"name":            "agent",
 		"image":           req.Image,
 		"imagePullPolicy": "IfNotPresent",
-		"command": []any{
-			"claude",
-		},
-		"args": []any{"-p", req.Task, "--output-format", "json"},
+		"command":         command,
+		"args":            args,
 		"env": []any{
 			map[string]any{"name": "SESSION_ID", "value": req.SessionID},
 			map[string]any{"name": "REPO", "value": req.Repo},
@@ -123,7 +123,8 @@ func Build(req Request) (map[string]any, []byte, error) {
 			map[string]any{"name": "ANTHROPIC_BASE_URL", "value": egressURL + "/llm/anthropic"},
 			map[string]any{"name": "ANTHROPIC_API_KEY", "value": Placeholder},
 			map[string]any{"name": "AGENT_RUNTIME", "value": req.Runtime},
-			map[string]any{"name": "INFO_CLASS", "value": "internal"},
+			map[string]any{"name": "INFO_CLASS", "value": req.InfoClass},
+			map[string]any{"name": "SKILLS", "value": strings.Join(req.Skills, ",")},
 		},
 		"resources": map[string]any{
 			"limits": map[string]any{
@@ -218,7 +219,7 @@ func Build(req Request) (map[string]any, []byte, error) {
 					"labels": map[string]any{
 						"app.kubernetes.io/name":       "sandbox",
 						"agent-platform.io/session-id": req.SessionID,
-						"agent-platform.io/info-class": "internal",
+						"agent-platform.io/info-class": req.InfoClass,
 						"agent-platform.io/sandbox":    "true",
 					},
 				},
@@ -252,16 +253,29 @@ func validate(req Request) error {
 	if !policy.Phase1Allows(req.InfoClass) {
 		return fmt.Errorf("%s", policy.ClassGuidance(req.InfoClass))
 	}
+	switch req.Runtime {
+	case "", "fake", "claude", "claude-code", "codex", "openhands":
+	default:
+		return fmt.Errorf("runtime %q is not available", req.Runtime)
+	}
 	if req.Image == "" {
 		return fmt.Errorf("image is required")
 	}
 	if req.Relay != "" && req.Relay != "sidecar" && req.Relay != "direct" {
 		return fmt.Errorf("relay must be sidecar or direct")
 	}
-	if req.Runtime != "" && req.Runtime != "fake" && req.Runtime != "claude" {
-		return fmt.Errorf("runtime %q is not available in phase 1", req.Runtime)
-	}
 	return nil
+}
+
+func agentCommand(runtime, task string) ([]any, []any) {
+	switch runtime {
+	case "codex":
+		return []any{"codex"}, []any{"exec", "--skip-git-repo-check", task}
+	case "openhands":
+		return []any{"openhands"}, []any{"--headless", "--task", task}
+	default:
+		return []any{"claude"}, []any{"-p", task, "--output-format", "json"}
+	}
 }
 
 func rejectSecrets(raw []byte) error {

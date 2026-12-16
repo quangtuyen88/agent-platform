@@ -1,4 +1,4 @@
-import { decideClass } from "@agent-platform/policy";
+import { decideClass, routeModel } from "@agent-platform/policy";
 import { errorResponse, getStore, internalOk, isState } from "@/lib/platform";
 
 export const runtime = "nodejs";
@@ -38,6 +38,16 @@ export async function POST(request: Request, context: { params: Promise<{ path: 
         kind: String(body.kind ?? "note"),
         payload: (body.payload as Record<string, unknown>) ?? {},
       });
+      return Response.json({ ok: true });
+    }
+    if (path[0] === "sessions" && path[2] === "approval") {
+      await store.appendEvent({ sessionId: path[1] ?? "", kind: "approval", payload: body });
+      await store.appendAudit({ sessionId: path[1], action: "approval.apply", decision: "allow", detail: body });
+      return Response.json({ ok: true });
+    }
+    if (path[0] === "sessions" && path[2] === "owner") {
+      await store.updateOwner(path[1] ?? "", String(body.ownerId ?? ""));
+      await store.appendEvent({ sessionId: path[1] ?? "", kind: "takeover", payload: { ownerId: body.ownerId ?? null } });
       return Response.json({ ok: true });
     }
     if (path[0] === "sessions" && path[2] === "mirror") {
@@ -85,13 +95,29 @@ async function authorize(
     );
   }
   const host = String(body.host ?? "");
-  const scheme = host === "api.anthropic.com" ? anthropicScheme() : githubScheme();
+  if ((host === "api.anthropic.com" || host === "api.openai.com") && routeModel(session.infoClassId, "claude-sonnet").route !== "external-approved") {
+    return Response.json(
+      {
+        allow: false,
+        info_class: session.infoClassId,
+        reason: "external_model_blocked",
+        guidance: "Confidential sessions cannot call an external model API.",
+        principal_id: session.ownerId,
+      },
+      { status: 403 },
+    );
+  }
+  const principal = await store.getPrincipal(session.ownerId);
+  const scheme = host === "api.anthropic.com" ? anthropicScheme() : githubScheme(principal?.kind);
+  const secretRefValue = scheme === "github-installation-token"
+    ? `installation:${process.env.GITHUB_INSTALLATION_ID ?? "0"}:${session.repo}`
+    : scheme.startsWith("mock") ? "" : secretRef(host, session.ownerId);
   return Response.json({
     allow: true,
-    info_class: "internal",
+    info_class: session.infoClassId,
     principal_id: session.ownerId,
     scheme,
-    secret_ref: scheme.startsWith("mock") ? "" : secretRef(host, session.ownerId),
+    secret_ref: secretRefValue,
     reason: "class_enabled",
     guidance: "",
   });
@@ -114,8 +140,9 @@ function resolve(store: Awaited<ReturnType<typeof getStore>>, body: Record<strin
   });
 }
 
-function githubScheme(): string {
-  return process.env.GITHUB_APP_MODE === "mock" ? "mock-github" : "github-user-token";
+function githubScheme(kind?: string): string {
+  if (process.env.GITHUB_APP_MODE === "mock") return "mock-github";
+  return kind === "service_account" ? "github-installation-token" : "github-user-token";
 }
 
 function anthropicScheme(): string {

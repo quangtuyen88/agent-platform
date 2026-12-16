@@ -32,6 +32,7 @@ async function temporalClient(): Promise<Client> {
   if (!temporal) {
     const connection = await Connection.connect({
       address: process.env.TEMPORAL_ADDRESS ?? "127.0.0.1:7233",
+      connectTimeout: "2s",
     });
     temporal = new Client({ connection, namespace: process.env.TEMPORAL_NAMESPACE ?? "default" });
   }

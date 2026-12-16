@@ -1,3 +1,4 @@
+import { canViewSession } from "@agent-platform/policy";
 import { actor, errorResponse, getStore } from "@/lib/platform";
 
 export const runtime = "nodejs";
@@ -7,7 +8,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     const principal = await actor(request);
     const { id } = await context.params;
     const session = await (await getStore()).getSession(id);
-    if (!session || session.ownerId !== principal.id) {
+    if (!session || (session.ownerId !== principal.id && !canViewSession(session.infoClassId, principal))) {
       return Response.json({ error: "not_found" }, { status: 404 });
     }
     return Response.json(session);

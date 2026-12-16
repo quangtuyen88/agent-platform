@@ -10,6 +10,13 @@ launcher:
   enabled: true
 llmGateway:
   enabled: true
+  localModelMode: ""
+  maskPII: true
+  presidioURL: http://presidio-analyzer.agent-platform.svc.cluster.local:3000
+triggerEngine:
+  enabled: true
+mcp:
+  enabled: true
 mockGithub:
   enabled: false
 createDevToken: false
@@ -22,6 +29,8 @@ images:
   worker: 000000000000.dkr.ecr.us-west-2.amazonaws.com/agent-platform/worker:0.1.0
   slack: 000000000000.dkr.ecr.us-west-2.amazonaws.com/agent-platform/slack-gateway:0.1.0
   launcher: 000000000000.dkr.ecr.us-west-2.amazonaws.com/agent-platform/sandbox-launcher:0.1.0
+  triggerEngine: 000000000000.dkr.ecr.us-west-2.amazonaws.com/agent-platform/trigger-engine:0.1.0
+  mcp: 000000000000.dkr.ecr.us-west-2.amazonaws.com/agent-platform/mcp-server:0.1.0
 
 egress:
   standalone: false

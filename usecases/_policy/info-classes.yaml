@@ -1,5 +1,5 @@
 # Information classes. Names and group strings are examples, not a company directory.
-# Phase 1 enables only "internal". Confidential stays in the catalog and fails closed.
+# Confidential is enabled only because the gateway routes it to an in-VPC model.
 classes:
   - id: internal
     rank: 10
@@ -12,10 +12,10 @@ classes:
     allowed_models: [claude-sonnet, claude-haiku]
   - id: confidential
     rank: 20
-    description: Sensitive data. Disabled until a local model route exists.
-    enabled: false
+    description: Sensitive data. In-VPC vLLM or SGLang only. No path to an external model API.
+    enabled: true
     tools: [github, ci-readonly, docs-mcp, prod-logs-mcp, data-platform-mcp]
     viewers: group:confidential-cleared
     egress_policy: confidential-minimal
     model_route: local
-    allowed_models: []
+    allowed_models: [vllm, sglang]

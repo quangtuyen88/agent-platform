@@ -20,6 +20,7 @@ export interface Principal {
   slackUserId: string | null;
   name: string;
   maxClass: string;
+  groups?: string[];
 }
 
 export interface Session {
@@ -62,6 +63,7 @@ export interface CreateSessionInput {
   triggerSource: TriggerSource;
   slackThread?: string;
   baseBranch?: string;
+  agentId?: string;
 }
 
 export interface SessionResult {

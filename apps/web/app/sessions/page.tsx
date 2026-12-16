@@ -17,6 +17,7 @@ export default function SessionsPage() {
   const [repo, setRepo] = useState("acme/app");
   const [task, setTask] = useState("");
   const [pending, setPending] = useState(false);
+  const [infoClass, setInfoClass] = useState("internal");
 
   async function load() {
     const response = await fetch("/api/sessions");
@@ -43,7 +44,7 @@ export default function SessionsPage() {
     const response = await fetch("/api/sessions", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ repo, task, infoClass: "internal", triggerSource: "web" }),
+      body: JSON.stringify({ repo, task, infoClass, triggerSource: "web" }),
     });
     const body = (await response.json()) as { id?: string; error?: string; guidance?: string };
     setPending(false);
@@ -68,6 +69,13 @@ export default function SessionsPage() {
           className="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
           required
         />
+        <label className="mt-4 block text-sm font-medium" htmlFor="class">
+          Information class
+        </label>
+        <select id="class" value={infoClass} onChange={(event) => setInfoClass(event.target.value)} className="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm">
+          <option value="internal">internal</option>
+          <option value="confidential">confidential</option>
+        </select>
         <label className="mt-4 block text-sm font-medium" htmlFor="task">
           Task
         </label>
@@ -78,13 +86,6 @@ export default function SessionsPage() {
           className="mt-1 h-28 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
           required
         />
-        <label className="mt-4 block text-sm font-medium" htmlFor="class">
-          Information class
-        </label>
-        <select id="class" disabled className="mt-1 w-full rounded-md border border-stone-300 bg-stone-100 px-3 py-2 text-sm">
-          <option>internal</option>
-        </select>
-        <p className="mt-1 text-xs text-stone-500">Confidential is disabled in Phase 1.</p>
         {error ? <p className="mt-3 text-sm text-red-700">{error}</p> : null}
         <button type="submit" disabled={pending} className="mt-4 rounded-md bg-stone-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
           {pending ? "Starting" : "Start session"}

@@ -1,4 +1,5 @@
 import { App, ExpressReceiver } from "@slack/bolt";
+import { approvalBlocks, postSlackMessage } from "./deliver";
 import { parseRepo, taskFromMention } from "./parse";
 
 const port = Number(process.env.PORT ?? 3001);
@@ -23,6 +24,33 @@ app.event("app_mention", async ({ event, say }) => {
 app.message(async ({ message, say }) => {
   if (message.channel_type !== "im" || message.subtype) return;
   await openFromSlack(message, say);
+});
+
+async function decideFromSlack(raw: string, status: "approved" | "denied", user: string): Promise<void> {
+  const parsed = JSON.parse(raw) as { approvalId?: string; sessionId?: string };
+  await fetch(`${api}/api/approvals/decision`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${internal}`,
+      "x-actor-slack": user,
+    },
+    body: JSON.stringify({ approvalId: parsed.approvalId, sessionId: parsed.sessionId, status, kind: "egress" }),
+  });
+}
+
+app.action("approval_approve", async ({ ack, body, action }) => {
+  await ack();
+  const value = "value" in action ? String(action.value ?? "") : "";
+  const user = "user" in body ? body.user.id : "";
+  await decideFromSlack(value, "approved", user);
+});
+
+app.action("approval_deny", async ({ ack, body, action }) => {
+  await ack();
+  const value = "value" in action ? String(action.value ?? "") : "";
+  const user = "user" in body ? body.user.id : "";
+  await decideFromSlack(value, "denied", user);
 });
 
 async function openFromSlack(
@@ -68,7 +96,13 @@ receiver.router.post("/internal/notify", async (req, res) => {
   }
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(chunk as Buffer);
-  const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { channel?: string; threadTs?: string; text?: string };
+  const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+    channel?: string;
+    threadTs?: string;
+    text?: string;
+    approvalId?: string;
+    sessionId?: string;
+  };
   if (!body.channel || !body.text) {
     res.status(400).send("bad request");
     return;
@@ -78,8 +112,16 @@ receiver.router.post("/internal/notify", async (req, res) => {
     res.status(202).json({ delivered: false, logged: true });
     return;
   }
-  await app.client.chat.postMessage({ channel: body.channel, thread_ts: body.threadTs, text: body.text });
-  res.status(202).json({ delivered: true });
+  const sent = await postSlackMessage({
+    token: process.env.SLACK_BOT_TOKEN,
+    message: {
+      channel: body.channel,
+      threadTs: body.threadTs,
+      text: body.text,
+      blocks: body.approvalId && body.sessionId ? approvalBlocks(body.approvalId, body.sessionId, body.text) : undefined,
+    },
+  });
+  res.status(202).json({ delivered: true, ts: sent.ts });
 });
 
 receiver.router.get("/healthz", (_req, res) => {

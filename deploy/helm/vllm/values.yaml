@@ -1,0 +1,12 @@
+namespace: agent-platform
+engine: vllm
+image: vllm/vllm-openai:v0.6.6
+sglangImage: lmsysorg/sglang:v0.4.1
+model: /models/confidential
+replicas: 1
+service:
+  port: 8000
+resources:
+  cpu: "4"
+  memory: 32Gi
+  gpu: "1"

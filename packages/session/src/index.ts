@@ -10,7 +10,7 @@ import {
   type SessionState,
   type TriggerSource,
 } from "@agent-platform/api-types";
-import { decideClass } from "@agent-platform/policy";
+import { canRaise, decideClass, rankOf } from "@agent-platform/policy";
 
 export interface SessionFilter {
   state?: SessionState;
@@ -25,9 +25,13 @@ export interface SessionStore {
   appendEvent(event: Omit<SessionEvent, "id" | "seq" | "createdAt"> & { seq?: number }): Promise<SessionEvent>;
   listEvents(sessionId: string, afterSeq: number): Promise<SessionEvent[]>;
   appendAudit(event: AuditEvent): Promise<void>;
-  upsertPrincipal(input: { ssoSub?: string; slackUserId?: string; name: string }): Promise<Principal>;
+  upsertPrincipal(input: { ssoSub?: string; slackUserId?: string; name: string; maxClass?: string; groups?: string[] }): Promise<Principal>;
   getPrincipalBySub(sub: string): Promise<Principal | null>;
   getPrincipalBySlack(slackUserId: string): Promise<Principal | null>;
+  getPrincipal(id: string): Promise<Principal | null>;
+  updateOwner(id: string, ownerId: string): Promise<void>;
+  upsertServiceAccount(input: { name: string; maxClass: string }): Promise<Principal>;
+  raiseClass(id: string, infoClass: string): Promise<void>;
 }
 
 export interface WorkflowStart {
@@ -87,13 +91,19 @@ export async function createSession(
   workflows: WorkflowStarter,
 ): Promise<Session> {
   assertSessionInput(input);
+  const infoClass = input.infoClass.trim().toLowerCase();
+  if (rankOf(principal.maxClass) < rankOf(infoClass)) {
+    throw new InfoClassError(
+      `Principal max class ${principal.maxClass} cannot open ${infoClass}. This request fails closed until an owner raises access.`,
+    );
+  }
   const id = randomUUID();
   const workflowId = `session-${id}`;
   const session: Session = {
     id,
     ownerId: principal.id,
-    agentId: defaultAgentId,
-    infoClassId: "internal",
+    agentId: input.agentId ?? defaultAgentId,
+    infoClassId: infoClass,
     state: "queued",
     triggerSource: input.triggerSource,
     repo: input.repo,
@@ -111,13 +121,13 @@ export async function createSession(
     principalId: principal.id,
     action: "session.create",
     decision: "allow",
-    detail: { repo: input.repo, trigger: input.triggerSource, info_class: "internal" },
+    detail: { repo: input.repo, trigger: input.triggerSource, info_class: infoClass, agent_id: session.agentId },
   });
   const start: WorkflowStart = {
     sessionId: id,
     repo: session.repo,
     task: session.task,
-    infoClass: "internal",
+    infoClass,
     trigger: input.triggerSource,
     slackThread: input.slackThread,
   };
@@ -136,6 +146,48 @@ export async function createSession(
     throw err;
   }
   return session;
+}
+
+const terminalStates = new Set(["completed", "failed", "cancelled", "expired"]);
+
+export async function takeoverSession(store: SessionStore, sessionId: string, nextOwner: Principal): Promise<Session> {
+  const session = await store.getSession(sessionId);
+  if (!session) throw new InputError("session not found");
+  if (terminalStates.has(session.state)) throw new InputError("session is finished");
+  if (nextOwner.kind !== "person") throw new InputError("only a person can take over a session");
+  if (rankOf(nextOwner.maxClass) < rankOf(session.infoClassId)) {
+    throw new InfoClassError("The new owner cannot hold this information class. The request fails closed.");
+  }
+  await store.updateOwner(sessionId, nextOwner.id);
+  await store.appendEvent({ sessionId, kind: "takeover", payload: { ownerId: nextOwner.id } });
+  await store.appendAudit({
+    sessionId,
+    principalId: nextOwner.id,
+    action: "session.takeover",
+    decision: "allow",
+    detail: { owner_id: nextOwner.id },
+  });
+  const updated = await store.getSession(sessionId);
+  if (!updated) throw new InputError("session not found");
+  return updated;
+}
+
+export async function raiseSessionClass(store: SessionStore, sessionId: string, target: string, decidedBy: string): Promise<Session> {
+  const session = await store.getSession(sessionId);
+  if (!session) throw new InputError("session not found");
+  const decision = canRaise(session.infoClassId, target);
+  if (!decision.allow) throw new InfoClassError(decision.guidance);
+  await store.raiseClass(sessionId, target.trim().toLowerCase());
+  await store.appendAudit({
+    sessionId,
+    principalId: decidedBy,
+    action: "session.class_raise",
+    decision: "allow",
+    detail: { from: session.infoClassId, to: target, connection_reset: true },
+  });
+  const updated = await store.getSession(sessionId);
+  if (!updated) throw new InputError("session not found");
+  return updated;
 }
 
 export function assertNoCredential(value: unknown): void {
@@ -201,7 +253,8 @@ export function createMemoryStore(): SessionStore {
         ssoSub: input.ssoSub ?? null,
         slackUserId: input.slackUserId ?? null,
         name: input.name,
-        maxClass: "internal",
+        maxClass: input.maxClass ?? "internal",
+        groups: input.groups ?? [],
       };
       principals.push(created);
       return created;
@@ -211,6 +264,34 @@ export function createMemoryStore(): SessionStore {
     },
     async getPrincipalBySlack(slackUserId) {
       return principals.find((item) => item.slackUserId === slackUserId) ?? null;
+    },
+    async getPrincipal(id) {
+      return principals.find((item) => item.id === id) ?? null;
+    },
+    async updateOwner(id, ownerId) {
+      const session = sessions.find((item) => item.id === id);
+      if (!session) throw new Error("session not found");
+      session.ownerId = ownerId;
+    },
+    async upsertServiceAccount(input) {
+      const existing = principals.find((item) => item.kind === "service_account" && item.name === input.name);
+      if (existing) return existing;
+      const created: Principal = {
+        id: randomUUID(),
+        kind: "service_account",
+        ssoSub: null,
+        slackUserId: null,
+        name: input.name,
+        maxClass: input.maxClass,
+      };
+      principals.push(created);
+      return created;
+    },
+    async raiseClass(id, infoClass) {
+      const session = sessions.find((item) => item.id === id);
+      if (!session) throw new Error("session not found");
+      if (rankOf(infoClass) <= rankOf(session.infoClassId)) throw new Error("downgrade refused");
+      session.infoClassId = infoClass;
     },
   };
 }

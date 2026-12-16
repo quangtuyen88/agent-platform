@@ -20,6 +20,8 @@ fi
 
 echo "building images"
 docker build -f services/egress-proxy/Dockerfile -t agent-platform/egress-proxy:e2e .
+docker build -f services/llm-gateway/Dockerfile -t agent-platform/llm-gateway:e2e .
+docker build -f services/trigger-engine/Dockerfile -t agent-platform/trigger-engine:e2e .
 docker build -f tests/mock-github/Dockerfile -t agent-platform/mock-github:e2e .
 docker build -f images/workspace-base/Dockerfile -t agent-platform/workspace-base:e2e .
 
@@ -33,6 +35,8 @@ import_image() {
 }
 
 import_image agent-platform/egress-proxy:e2e
+import_image agent-platform/llm-gateway:e2e
+import_image agent-platform/trigger-engine:e2e
 import_image agent-platform/mock-github:e2e
 import_image agent-platform/workspace-base:e2e
 # The kind node often cannot reach registry.k8s.io. Import on the host first.
@@ -56,12 +60,20 @@ kubectl -n agent-sandbox-system rollout status deploy/agent-sandbox-controller -
 helm template agent-platform deploy/helm/agent-platform \
   -f deploy/helm/agent-platform/values-kind.yaml \
   --set images.egressProxy=agent-platform/egress-proxy:e2e \
+  --set images.llmGateway=agent-platform/llm-gateway:e2e \
+  --set images.triggerEngine=agent-platform/trigger-engine:e2e \
   --set images.mockGithub=agent-platform/mock-github:e2e \
   --set images.workspace=agent-platform/workspace-base:e2e \
+  --set llmGateway.enabled=true \
+  --set llmGateway.localModelMode=mock \
+  --set llmGateway.maskPII=true \
+  --set triggerEngine.enabled=true \
   | kubectl apply -f -
 
 kubectl -n agent-platform rollout status deploy/egress-proxy --timeout=180s
 kubectl -n agent-platform rollout status deploy/mock-github --timeout=180s
+kubectl -n agent-platform rollout status deploy/llm-gateway --timeout=180s
+kubectl -n agent-platform rollout status deploy/trigger-engine --timeout=180s
 
 go build -o /tmp/sandbox-launcher ./services/sandbox-launcher
 cat >/tmp/agent-platform-session.json <<EOF
@@ -128,4 +140,50 @@ else
   exit 1
 fi
 
+echo "approval, confidential route, CEL, takeover"
+kubectl -n agent-platform port-forward deploy/egress-proxy 18081:8080 >/tmp/egress-pf.log 2>&1 &
+epf=$!
+kubectl -n agent-platform port-forward deploy/llm-gateway 18082:8081 >/tmp/llm-pf.log 2>&1 &
+lpf=$!
+kubectl -n agent-platform port-forward deploy/trigger-engine 18083:8083 >/tmp/trigger-pf.log 2>&1 &
+tpf=$!
+trap 'kill $pf $epf $lpf $tpf >/dev/null 2>&1 || true' EXIT
+for _ in $(seq 1 30); do
+  if curl -sf http://127.0.0.1:18081/healthz >/dev/null && curl -sf http://127.0.0.1:18082/healthz >/dev/null && curl -sf http://127.0.0.1:18083/healthz >/dev/null; then
+    break
+  fi
+  sleep 0.5
+done
+probe="$(curl -s -o /tmp/probe.json -w '%{http_code}' -H "X-Session-Id: ${SESSION}" "http://127.0.0.1:18081/deny-probe?host=hooks.example.com")"
+grep -q request_egress /tmp/probe.json
+test "$probe" = "403"
+approval="$(curl -sf -X POST http://127.0.0.1:18081/internal/egress-requests \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -H 'content-type: application/json' \
+  -d "{\"session_id\":\"${SESSION}\",\"host\":\"hooks.example.com\",\"port\":443,\"method\":\"GET\",\"path_prefix\":\"/\",\"agent_reason\":\"please\"}")"
+aid="$(printf '%s' "$approval" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')"
+test -n "$aid"
+curl -sf -X POST "http://127.0.0.1:18081/internal/approvals/${aid}/decision" \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -H 'content-type: application/json' \
+  -d '{"status":"approved","decided_by":"ada"}' >/tmp/decision.json
+curl -sf -H "X-Session-Id: ${SESSION}" "http://127.0.0.1:18081/deny-probe?host=hooks.example.com" | grep -q '"allow":true'
+conf="$(curl -s -o /tmp/conf.json -w '%{http_code}' -X POST http://127.0.0.1:18082/internal/llm/complete -H 'content-type: application/json' -d '{"info_class":"confidential","model":"vllm","prompt":"payroll ada@example.com"}')"
+test "$conf" = "200"
+grep -q '"route":"local"' /tmp/conf.json
+blocked="$(curl -s -o /tmp/blocked.json -w '%{http_code}' -X POST http://127.0.0.1:18082/internal/llm/authorize -H 'content-type: application/json' -d '{"info_class":"confidential","model":"claude-sonnet"}')"
+test "$blocked" = "403"
+cat >/tmp/cel.json <<'EOF'
+{"cel":"event.label.name == \"flaky-test\"","event":{"label":{"name":"flaky-test"}}}
+EOF
+curl -sf -X POST http://127.0.0.1:18083/v1/triggers/test -H 'content-type: application/json' --data @/tmp/cel.json | grep -q '"matched":true'
+cat >/tmp/badcel.json <<'EOF'
+{"cel":"event.??","event":{}}
+EOF
+code="$(curl -s -o /tmp/badcel.out -w '%{http_code}' -X POST http://127.0.0.1:18083/v1/triggers/test -H 'content-type: application/json' --data @/tmp/badcel.json)"
+test "$code" = "400"
+if [ ! -d node_modules/@agent-platform/policy ]; then
+  npm install --ignore-scripts --workspace @agent-platform/session --workspace @agent-platform/policy
+fi
+node --experimental-strip-types --test packages/session/src/session.test.ts
 echo "e2e ok"

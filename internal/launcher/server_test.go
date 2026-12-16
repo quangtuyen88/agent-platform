@@ -33,7 +33,7 @@ func TestCreateDoesNotAcceptEnvAndHasPlaceholderOnly(t *testing.T) {
 	if envRes.Code != http.StatusBadRequest {
 		t.Fatal(envRes.Body.String())
 	}
-	req := httptest.NewRequest(http.MethodPost, "/v1/sandboxes", bytes.NewReader([]byte(`{"sessionId":"11111111-1111-4111-8111-111111111111","repo":"acme/app","task":"fix typo","infoClass":"confidential"}`)))
+	req := httptest.NewRequest(http.MethodPost, "/v1/sandboxes", bytes.NewReader([]byte(`{"sessionId":"11111111-1111-4111-8111-111111111111","repo":"acme/app","task":"fix typo","infoClass":"secret"}`)))
 	req.Header.Set("Authorization", "Bearer dev-only-not-a-secret")
 	res := httptest.NewRecorder()
 	srv.ServeHTTP(res, req)

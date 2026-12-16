@@ -16,6 +16,8 @@ images:
   worker: agent-platform/worker:dev
   slack: agent-platform/slack-gateway:dev
   launcher: agent-platform/sandbox-launcher:dev
+  triggerEngine: agent-platform/trigger-engine:dev
+  mcp: agent-platform/mcp-server:dev
 
 web:
   enabled: true
@@ -30,6 +32,13 @@ launcher:
   enabled: true
 llmGateway:
   enabled: true
+  localModelMode: ""
+  maskPII: false
+  presidioURL: ""
+triggerEngine:
+  enabled: false
+mcp:
+  enabled: false
 egress:
   enabled: true
   standalone: false

@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.engine }}
+  namespace: {{ .Values.namespace }}
+  labels:
+    app.kubernetes.io/name: local-model
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: local-model
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: local-model
+    spec:
+      nodeSelector:
+        agent-platform.io/gpu: "true"
+      tolerations:
+      - key: agent-platform.io/gpu
+        operator: Equal
+        value: "true"
+        effect: NoSchedule
+      containers:
+      - name: model
+        image: {{ if eq .Values.engine "sglang" }}{{ .Values.sglangImage }}{{ else }}{{ .Values.image }}{{ end }}
+        args:
+        - --model
+        - {{ .Values.model | quote }}
+        ports:
+        - name: http
+          containerPort: {{ .Values.service.port }}
+        env:
+        - name: HF_HUB_OFFLINE
+          value: "1"
+        resources:
+          requests:
+            cpu: {{ .Values.resources.cpu | quote }}
+            memory: {{ .Values.resources.memory | quote }}
+          limits:
+            cpu: {{ .Values.resources.cpu | quote }}
+            memory: {{ .Values.resources.memory | quote }}
+            nvidia.com/gpu: {{ .Values.resources.gpu | quote }}
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm
+  namespace: {{ .Values.namespace }}
+spec:
+  selector:
+    app.kubernetes.io/name: local-model
+  ports:
+  - name: http
+    port: {{ .Values.service.port }}
+    targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: local-model-ingress
+  namespace: {{ .Values.namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: local-model
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: llm-gateway
+    ports:
+    - protocol: TCP
+      port: {{ .Values.service.port }}

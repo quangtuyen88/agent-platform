@@ -344,3 +344,52 @@ resource "aws_eks_node_group" "kata" {
 
   depends_on = [aws_iam_role_policy_attachment.node]
 }
+
+resource "aws_launch_template" "gpu" {
+  count       = var.enable_gpu_nodes ? 1 : 0
+  name_prefix = "${var.name}-gpu-"
+  image_id    = data.aws_ssm_parameter.al2023_nvidia.value
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+  }
+  vpc_security_group_ids = [aws_security_group.sandbox_nodes.id]
+  tag_specifications {
+    resource_type = "instance"
+    tags          = merge(local.tags, { "agent-platform.io/gpu" = "true" })
+  }
+}
+
+resource "aws_eks_node_group" "gpu" {
+  count           = var.enable_gpu_nodes ? 1 : 0
+  cluster_name    = aws_eks_cluster.this.name
+  node_group_name = "gpu"
+  node_role_arn   = aws_iam_role.node.arn
+  subnet_ids      = aws_subnet.private[*].id
+  instance_types  = var.gpu_instance_types
+  ami_type        = "CUSTOM"
+
+  launch_template {
+    id      = aws_launch_template.gpu[0].id
+    version = aws_launch_template.gpu[0].latest_version
+  }
+
+  taint {
+    key    = "agent-platform.io/gpu"
+    value  = "true"
+    effect = "NO_SCHEDULE"
+  }
+
+  labels = {
+    "agent-platform.io/gpu" = "true"
+  }
+
+  scaling_config {
+    desired_size = 1
+    min_size     = 0
+    max_size     = 2
+  }
+
+  depends_on = [aws_iam_role_policy_attachment.node]
+}

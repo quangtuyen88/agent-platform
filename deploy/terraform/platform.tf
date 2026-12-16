@@ -107,6 +107,10 @@ resource "aws_ecr_repository" "images" {
     "llm-gateway",
     "sandbox-launcher",
     "workspace-base",
+    "trigger-engine",
+    "mcp-server",
+    "workspace-dev",
+    "workspace-light",
   ])
   name                 = "${var.name}/${each.key}"
   image_tag_mutability = "IMMUTABLE"

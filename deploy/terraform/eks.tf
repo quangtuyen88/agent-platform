@@ -1,3 +1,7 @@
+data "aws_ssm_parameter" "al2023_nvidia" {
+  name = "/aws/service/eks/optimized-ami/${var.kubernetes_version}/amazon-linux-2023/x86_64/nvidia/recommended/image_id"
+}
+
 data "aws_ssm_parameter" "al2023" {
   name = "/aws/service/eks/optimized-ami/${var.kubernetes_version}/amazon-linux-2023/x86_64/standard/recommended/image_id"
 }

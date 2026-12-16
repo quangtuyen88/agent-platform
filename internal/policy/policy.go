@@ -1,6 +1,7 @@
-// Package policy is the Phase 1 information-class and egress allowlist.
+// Package policy is the information-class catalog and the egress allowlist.
 // Enforcement is fail-closed: unknown classes, disabled classes, and hosts
-// that miss the allowlist are denied.
+// that miss the allowlist are denied. Confidential sessions may run only when
+// the catalog enables them, and they cannot reach an external model API.
 package policy
 
 import (
@@ -19,8 +20,8 @@ type Rule struct {
 	PathPrefix string   `yaml:"path_prefix"`
 }
 
-// Class is one information class. Enabled is necessary but not sufficient in
-// Phase 1: Phase1Allows also has to accept the id.
+// Class is one information class. Enabled is the catalog switch. Unknown ids
+// are never enabled, even if a caller asks for them.
 type Class struct {
 	ID            string   `yaml:"id"`
 	Rank          int      `yaml:"rank"`
@@ -101,10 +102,16 @@ func Parse(classesYAML, allowYAML []byte) (*Set, error) {
 	return set, nil
 }
 
-// Phase1Allows is the code lock for this release. Confidential stays denied
-// even if a config file flips enabled to true.
+// Phase1Allows reports whether the id is one of the two platform classes.
+// A true result is not permission to run: Enabled still has to be true, and
+// confidential calls still cannot leave the VPC for a model API.
 func Phase1Allows(class string) bool {
-	return strings.EqualFold(strings.TrimSpace(class), "internal")
+	switch strings.ToLower(strings.TrimSpace(class)) {
+	case "internal", "confidential":
+		return true
+	default:
+		return false
+	}
 }
 
 // Enabled reports whether a class may be used for a new session.
@@ -123,7 +130,7 @@ func (s *Set) Decide(class, host, method, path string, port int) Decision {
 		return Decision{
 			Allow:     false,
 			InfoClass: class,
-			Reason:    "class_not_enabled_in_phase1",
+			Reason:    "class_unknown",
 			Guidance:  ClassGuidance(class),
 		}
 	}
@@ -136,27 +143,22 @@ func (s *Set) Decide(class, host, method, path string, port int) Decision {
 			Guidance:  ClassGuidance(class),
 		}
 	}
-	rules := s.Policies[c.EgressPolicy]
 	host = strings.ToLower(strings.TrimSpace(host))
 	method = strings.ToUpper(strings.TrimSpace(method))
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	for _, rule := range rules {
-		if !strings.EqualFold(rule.Host, host) {
-			continue
+	if c.ModelRoute == "local" && externalModelHost(host) {
+		return Decision{
+			Allow:     false,
+			InfoClass: class,
+			Policy:    c.EgressPolicy,
+			Reason:    "external_model_blocked",
+			Guidance:  "Confidential sessions cannot call an external model API. The gateway routes them to vLLM or SGLang inside the VPC.",
 		}
-		if rule.Port != 0 && rule.Port != port {
-			continue
-		}
-		if len(rule.Methods) > 0 && !containsFold(rule.Methods, method) {
-			continue
-		}
-		prefix := rule.PathPrefix
-		if prefix == "" {
-			prefix = "/"
-		}
-		if !strings.HasPrefix(path, prefix) {
+	}
+	for _, rule := range s.Policies[c.EgressPolicy] {
+		if !ruleMatches(rule, host, method, path, port) {
 			continue
 		}
 		return Decision{Allow: true, InfoClass: class, Policy: c.EgressPolicy, Reason: "allowlist_match"}
@@ -166,16 +168,122 @@ func (s *Set) Decide(class, host, method, path string, port int) Decision {
 		InfoClass: class,
 		Policy:    c.EgressPolicy,
 		Reason:    "deny_by_default",
-		Guidance:  "Destination is not on the static allowlist for class internal. Phase 2 adds request_egress; Phase 1 cannot open new destinations.",
+		Guidance:  "Destination is not allowlisted. Call request_egress with host, port, method, and path. The reason you write is shown to the reviewer and is not used to score risk.",
 	}
+}
+
+// Route selects the model upstream for a class. The agent does not choose the route.
+func (s *Set) Route(class, model string) Decision {
+	class = strings.ToLower(strings.TrimSpace(class))
+	if !s.Enabled(class) {
+		return Decision{Allow: false, InfoClass: class, Reason: "class_disabled", Guidance: ClassGuidance(class)}
+	}
+	c := s.Classes[class]
+	model = strings.TrimSpace(model)
+	if model == "" && len(c.AllowedModels) > 0 {
+		model = c.AllowedModels[0]
+	}
+	if c.ModelRoute == "local" {
+		if externalModelName(model) || !containsFold(c.AllowedModels, model) {
+			return Decision{
+				Allow: false, InfoClass: class, Reason: "external_model_blocked",
+				Guidance: "This class only accepts an in-VPC model (vLLM or SGLang).",
+			}
+		}
+		return Decision{Allow: true, InfoClass: class, Policy: "local", Reason: "local_route"}
+	}
+	if c.ModelRoute != "external-approved" || !containsFold(c.AllowedModels, model) || localModelName(model) {
+		return Decision{Allow: false, InfoClass: class, Reason: "model_not_allowed", Guidance: "That model is not on the approved route for this class."}
+	}
+	return Decision{Allow: true, InfoClass: class, Policy: "external-approved", Reason: "external_approved"}
+}
+
+// Raise refuses a same-class or lower-class change. There is no downgrade path.
+func (s *Set) Raise(from, to string) error {
+	from = strings.ToLower(strings.TrimSpace(from))
+	to = strings.ToLower(strings.TrimSpace(to))
+	current, ok := s.Classes[from]
+	if !ok {
+		return fmt.Errorf("current class %s is unknown", from)
+	}
+	next, ok := s.Classes[to]
+	if !ok || !next.Enabled {
+		return fmt.Errorf("target class %s is not enabled", to)
+	}
+	if next.Rank <= current.Rank {
+		return fmt.Errorf("refusing downgrade from %s (rank %d) to %s (rank %d)", from, current.Rank, to, next.Rank)
+	}
+	return nil
+}
+
+// AllowsTool reports whether a class may call an MCP tool.
+func (s *Set) AllowsTool(class, tool string) bool {
+	c, ok := s.Classes[strings.ToLower(strings.TrimSpace(class))]
+	if !ok || !c.Enabled {
+		return false
+	}
+	return containsFold(c.Tools, tool)
+}
+
+// ViewerGroup is the SSO group allowed to read sessions of this class.
+func (s *Set) ViewerGroup(class string) string {
+	c, ok := s.Classes[strings.ToLower(strings.TrimSpace(class))]
+	if !ok {
+		return ""
+	}
+	return c.Viewers
 }
 
 // ClassGuidance is the fail-closed message for a class the platform will not run.
 func ClassGuidance(class string) string {
-	if strings.EqualFold(class, "confidential") {
-		return "Class confidential is defined and disabled. Phase 1 fails closed and will not start a session."
+	switch strings.ToLower(strings.TrimSpace(class)) {
+	case "confidential":
+		return "Class confidential fails closed until it is enabled, and even then it cannot call an external model API."
+	case "internal":
+		return "Class internal uses the approved external model route."
+	default:
+		return "Unknown information class. The platform fails closed."
 	}
-	return "Only the internal information class is enabled."
+}
+
+func ruleMatches(rule Rule, host, method, path string, port int) bool {
+	if !strings.EqualFold(rule.Host, host) {
+		return false
+	}
+	if rule.Port != 0 && rule.Port != port {
+		return false
+	}
+	if len(rule.Methods) > 0 && !containsFold(rule.Methods, method) {
+		return false
+	}
+	prefix := rule.PathPrefix
+	if prefix == "" {
+		prefix = "/"
+	}
+	return strings.HasPrefix(path, prefix)
+}
+
+func externalModelHost(host string) bool {
+	switch strings.ToLower(host) {
+	case "api.anthropic.com", "api.openai.com":
+		return true
+	default:
+		return false
+	}
+}
+
+func externalModelName(model string) bool {
+	model = strings.ToLower(model)
+	return strings.HasPrefix(model, "claude") || strings.HasPrefix(model, "gpt") || strings.Contains(model, "openai")
+}
+
+func localModelName(model string) bool {
+	switch strings.ToLower(model) {
+	case "vllm", "sglang", "local-model":
+		return true
+	default:
+		return false
+	}
 }
 
 func containsFold(list []string, want string) bool {

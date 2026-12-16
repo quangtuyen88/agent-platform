@@ -1,5 +1,6 @@
 import {
   CancellationScope,
+  condition,
   defineSignal,
   isCancellation,
   proxyActivities,
@@ -35,17 +36,19 @@ export interface SessionResult {
 export async function SessionWorkflow(input: SessionInput): Promise<SessionResult> {
   let cancelled = false;
   const messages: string[] = [];
+  const approvals: string[] = [];
+  const takeovers: string[] = [];
   setHandler(cancelSignal, () => {
     cancelled = true;
   });
   setHandler(userMessageSignal, (message: string) => {
     messages.push(message);
   });
-  setHandler(approvalSignal, () => {
-    messages.push("approval_decided:ignored_in_phase1");
+  setHandler(approvalSignal, (payload: string) => {
+    approvals.push(payload);
   });
-  setHandler(takeoverSignal, () => {
-    messages.push("takeover:ignored_in_phase1");
+  setHandler(takeoverSignal, (payload: string) => {
+    takeovers.push(payload);
   });
 
   let workspace: { name: string; namespace: string } | undefined;
@@ -58,11 +61,33 @@ export async function SessionWorkflow(input: SessionInput): Promise<SessionResul
       await acts.recordState(input.sessionId, "cancelled");
       return { status: "cancelled" };
     }
-    const result = await acts.runAgent(workspace, input);
+    let result: { prUrl?: string; status?: string } = {};
+    for (;;) {
+      while (approvals.length > 0) {
+        const payload = approvals.shift() ?? "";
+        await acts.applyApproval(input.sessionId, payload);
+        await acts.recordState(input.sessionId, "running");
+      }
+      while (takeovers.length > 0) {
+        const ownerId = takeovers.shift() ?? "";
+        await acts.changeOwner(input.sessionId, ownerId);
+      }
+      if (cancelled) {
+        await acts.recordState(input.sessionId, "cancelled");
+        return { status: "cancelled" };
+      }
+      result = await acts.runAgent(workspace, input);
+      if (result.status === "waiting_approval") {
+        await acts.recordState(input.sessionId, "waiting_approval");
+        await condition(() => cancelled || approvals.length > 0 || takeovers.length > 0);
+        continue;
+      }
+      break;
+    }
     if (messages.length > 0) {
       await acts.recordMessages(input.sessionId, messages);
     }
-    await acts.mirror(input, result.prUrl);
+    await acts.mirror(input, result.prUrl ?? "");
     await acts.recordState(input.sessionId, "completed", result.prUrl);
     return { status: "completed", prUrl: result.prUrl };
   } catch (err) {

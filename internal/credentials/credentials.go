@@ -5,6 +5,8 @@ package credentials
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/agent-platform/agent-platform/internal/githubapp"
@@ -82,6 +84,27 @@ func (r *Resolver) Resolve(ctx context.Context, scheme, secretRef string) (Resol
 			TTL:   time.Hour,
 			Audit: map[string]any{"scheme": scheme, "ttl_seconds": 3600, "secret_ref": secretRef},
 		}, nil
+	case "github-installation-token":
+		if r.Broker == nil {
+			return Resolved{}, fmt.Errorf("github installation broker is not configured")
+		}
+		installationID, repos, err := parseInstallationRef(secretRef)
+		if err != nil {
+			return Resolved{}, err
+		}
+		tok, err := r.Broker.InstallationToken(ctx, installationID, repos)
+		if err != nil {
+			return Resolved{}, err
+		}
+		return Resolved{
+			Headers: map[string]string{
+				"Authorization": "Bearer " + tok.AccessToken,
+				"Accept":        "application/vnd.github+json",
+				"User-Agent":    "agent-platform-egress",
+			},
+			TTL:   tok.TTL,
+			Audit: map[string]any{"scheme": scheme, "ttl_seconds": int(tok.TTL.Seconds()), "secret_ref": secretRef, "principal_kind": "service_account"},
+		}, nil
 	case "mock-anthropic":
 		if r.MockAnthropicKey == "" {
 			return Resolved{}, fmt.Errorf("mock anthropic key is not configured")
@@ -94,4 +117,18 @@ func (r *Resolver) Resolve(ctx context.Context, scheme, secretRef string) (Resol
 	default:
 		return Resolved{}, fmt.Errorf("unknown credential scheme %q", scheme)
 	}
+}
+
+// parseInstallationRef reads "installation:<id>:<owner/repo>". The value is an
+// identifier, not a token.
+func parseInstallationRef(secretRef string) (int64, []string, error) {
+	parts := strings.Split(secretRef, ":")
+	if len(parts) != 3 || parts[0] != "installation" || !strings.Contains(parts[2], "/") {
+		return 0, nil, fmt.Errorf("installation ref must be installation:<id>:<owner/repo>")
+	}
+	id, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || id <= 0 {
+		return 0, nil, fmt.Errorf("installation id is invalid")
+	}
+	return id, []string{parts[2]}, nil
 }

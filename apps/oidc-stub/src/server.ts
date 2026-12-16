@@ -1,10 +1,10 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createIssuer } from "./issuer.ts";
 
 const port = Number(process.env.PORT ?? 3200);
 const issuerUrl = process.env.OIDC_ISSUER ?? `http://127.0.0.1:${port}`;
-const codes = new Map<string, { sub: string; name: string }>();
+const codes = new Map<string, { sub: string; name: string; nonce: string; challenge: string }>();
 
 const issuer = await createIssuer(issuerUrl);
 
@@ -45,7 +45,12 @@ const server = createServer(async (req, res) => {
   if (url.pathname === "/authorize") {
     const sub = url.searchParams.get("login_hint") || "dev-user";
     const code = randomBytes(16).toString("hex");
-    codes.set(code, { sub, name: sub });
+    codes.set(code, {
+      sub,
+      name: sub,
+      nonce: url.searchParams.get("nonce") || "",
+      challenge: url.searchParams.get("code_challenge") || "",
+    });
     const redirect = new URL(url.searchParams.get("redirect_uri") || "/");
     redirect.searchParams.set("code", code);
     redirect.searchParams.set("state", url.searchParams.get("state") || "");
@@ -62,8 +67,16 @@ const server = createServer(async (req, res) => {
       send(res, 400, { error: "invalid_grant" });
       return;
     }
+    if (user.challenge) {
+      const verifier = params.get("code_verifier") || "";
+      const got = createHash("sha256").update(verifier).digest("base64url");
+      if (got !== user.challenge) {
+        send(res, 400, { error: "invalid_grant" });
+        return;
+      }
+    }
     codes.delete(code);
-    const idToken = await issuer.sign({ sub: user.sub, name: user.name, email: `${user.sub}@example.internal` });
+    const idToken = await issuer.sign({ sub: user.sub, name: user.name, email: `${user.sub}@example.internal`, nonce: user.nonce });
     send(res, 200, { access_token: idToken, id_token: idToken, token_type: "Bearer", expires_in: 28800 });
     return;
   }

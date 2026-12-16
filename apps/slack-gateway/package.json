@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "start": "tsx src/index.ts",
-    "test": "tsx --test src/slack.test.ts"
+    "test": "tsx --test src/slack.test.ts src/deliver.test.ts"
   },
   "dependencies": {
     "@slack/bolt": "^4.1.0"

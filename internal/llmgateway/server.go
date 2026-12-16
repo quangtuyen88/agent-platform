@@ -1,28 +1,50 @@
-// Package llmgateway decides the model route for a session.
-// It does not hold API keys. The credential proxy injects those.
+// Package llmgateway routes a session to a model and optionally tokenizes PII
+// before the prompt leaves the process. It does not hold API keys.
 package llmgateway
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
+	"sync"
 
+	"github.com/agent-platform/agent-platform/internal/pii"
 	"github.com/agent-platform/agent-platform/internal/policy"
 )
 
-// Server is the Phase 1 route decider.
+// Server is the class-aware model router.
 type Server struct {
 	Policy        *policy.Set
 	InternalToken string
+	LocalUpstream string
+	MaskInternal  bool
+	Mask          pii.Masker
+	LocalMode     string
+	mu            sync.Mutex
+	lastPrompt    string
+	usage         []Usage
+	externalHits  int
 }
 
-type request struct {
+// Usage is one metered completion.
+type Usage struct {
+	SessionID    string `json:"session_id"`
+	Model        string `json:"model"`
+	Route        string `json:"route"`
+	InputTokens  int    `json:"input_tokens"`
+	OutputTokens int    `json:"output_tokens"`
+}
+
+type authRequest struct {
 	SessionID string `json:"session_id"`
 	InfoClass string `json:"info_class"`
 	Model     string `json:"model"`
 }
 
-type response struct {
+type authResponse struct {
 	Allow    bool   `json:"allow"`
 	Route    string `json:"route,omitempty"`
 	Model    string `json:"model,omitempty"`
@@ -30,54 +52,168 @@ type response struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
-// ServeHTTP handles health and authorization.
+type completeRequest struct {
+	SessionID string `json:"session_id"`
+	InfoClass string `json:"info_class"`
+	Model     string `json:"model"`
+	Prompt    string `json:"prompt"`
+}
+
+// ServeHTTP handles authorization, masked completion, and usage.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/healthz" {
+	switch {
+	case r.URL.Path == "/healthz":
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
-		return
-	}
-	if r.URL.Path != "/internal/llm/authorize" || r.Method != http.MethodPost {
+	case r.URL.Path == "/internal/llm/authorize" && r.Method == http.MethodPost:
+		s.authorize(w, r)
+	case r.URL.Path == "/internal/llm/complete" && r.Method == http.MethodPost:
+		s.complete(w, r)
+	case r.URL.Path == "/internal/llm/last-prompt" && r.Method == http.MethodGet:
+		s.mu.Lock()
+		prompt := s.lastPrompt
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"prompt": prompt, "external_hits": s.externalHits})
+	case r.URL.Path == "/internal/usage" && r.Method == http.MethodGet:
+		s.mu.Lock()
+		items := append([]Usage(nil), s.usage...)
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"usage": items})
+	case r.URL.Path == "/v1/chat/completions" && r.Method == http.MethodPost && s.LocalMode == "mock":
+		s.mockLocal(w, r)
+	default:
 		http.NotFound(w, r)
-		return
 	}
-	if s.InternalToken != "" && r.Header.Get("Authorization") != "Bearer "+s.InternalToken {
+}
+
+func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
+	if !s.internalOK(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	var body request
+	var body authRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	class := strings.ToLower(strings.TrimSpace(body.InfoClass))
-	if !s.Policy.Enabled(class) {
-		write(w, http.StatusForbidden, response{
-			Allow:    false,
-			Reason:   "class_disabled",
-			Guidance: policy.ClassGuidance(class),
-		})
-		return
-	}
-	known := s.Policy.Classes[class]
 	model := body.Model
 	if model == "" {
-		model = "claude-sonnet"
-	}
-	allowed := false
-	for _, name := range known.AllowedModels {
-		if name == model {
-			allowed = true
+		class := strings.ToLower(strings.TrimSpace(body.InfoClass))
+		if known, ok := s.Policy.Classes[class]; ok && len(known.AllowedModels) > 0 {
+			model = known.AllowedModels[0]
 		}
 	}
-	if !allowed || known.ModelRoute != "external-approved" {
-		write(w, http.StatusForbidden, response{Allow: false, Reason: "model_not_allowed", Guidance: "That model is not on the internal route."})
+	decision := s.Policy.Route(body.InfoClass, model)
+	if !decision.Allow {
+		writeJSON(w, http.StatusForbidden, authResponse{Allow: false, Reason: decision.Reason, Guidance: decision.Guidance})
 		return
 	}
-	write(w, http.StatusOK, response{Allow: true, Route: known.ModelRoute, Model: model})
+	writeJSON(w, http.StatusOK, authResponse{Allow: true, Route: decision.Policy, Model: model, Reason: decision.Reason})
 }
 
-func write(w http.ResponseWriter, status int, body response) {
+func (s *Server) complete(w http.ResponseWriter, r *http.Request) {
+	if !s.internalOK(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var body completeRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	model := body.Model
+	decision := s.Policy.Route(body.InfoClass, model)
+	if !decision.Allow {
+		writeJSON(w, http.StatusForbidden, authResponse{Allow: false, Reason: decision.Reason, Guidance: decision.Guidance})
+		return
+	}
+	prompt := body.Prompt
+	var vault pii.Vault
+	mask := s.Mask
+	if mask == nil {
+		mask = pii.Local{}
+	}
+	shouldMask := decision.Policy == "external-approved" && s.MaskInternal
+	if shouldMask {
+		masked, next, err := mask.Mask(r.Context(), prompt)
+		if err != nil {
+			http.Error(w, "pii mask failed", http.StatusBadGateway)
+			return
+		}
+		prompt = masked
+		vault = next
+	}
+	upstreamPrompt := prompt
+	var output string
+	if decision.Policy == "local" {
+		if s.LocalMode == "mock" || s.LocalUpstream == "" {
+			s.mu.Lock()
+			s.lastPrompt = upstreamPrompt
+			s.externalHits = s.externalHits
+			s.mu.Unlock()
+			output = "local-model:" + upstreamPrompt
+		} else {
+			text, err := s.postUpstream(r.Context(), s.LocalUpstream, upstreamPrompt)
+			if err != nil {
+				http.Error(w, "local model failed", http.StatusBadGateway)
+				return
+			}
+			s.mu.Lock()
+			s.lastPrompt = upstreamPrompt
+			s.mu.Unlock()
+			output = text
+		}
+	} else {
+		s.mu.Lock()
+		s.externalHits++
+		s.lastPrompt = upstreamPrompt
+		s.mu.Unlock()
+		output = "external:" + upstreamPrompt
+	}
+	if shouldMask {
+		output = pii.Restore(output, vault)
+	}
+	s.mu.Lock()
+	s.usage = append(s.usage, Usage{SessionID: body.SessionID, Model: model, Route: decision.Policy, InputTokens: len(body.Prompt) / 4, OutputTokens: len(output) / 4})
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"route": decision.Policy, "model": model, "output": output})
+}
+
+func (s *Server) mockLocal(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	s.mu.Lock()
+	s.lastPrompt = string(raw)
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"model": "vllm", "choices": []any{map[string]any{"message": map[string]string{"content": "ok"}}}})
+}
+
+func (s *Server) postUpstream(ctx context.Context, base, prompt string) (string, error) {
+	body, _ := json.Marshal(map[string]string{"prompt": prompt})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/v1/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func (s *Server) internalOK(r *http.Request) bool {
+	if s.InternalToken == "" {
+		return true
+	}
+	return r.Header.Get("Authorization") == "Bearer "+s.InternalToken
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)

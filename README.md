@@ -1,8 +1,12 @@
 # Agent Platform
 
-Phase 1 of an internal coding-agent platform. A person starts a session from Slack or the web UI with a task and a GitHub repo. The platform creates an [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) `Sandbox`, runs Claude Code headless (`claude -p`) inside it, and the agent opens a pull request. Status and the pull-request link come back to Slack and the web UI.
+Internal coding-agent platform. A person starts a session from Slack or the web UI with a task, a GitHub repo, and an information class (`internal` or `confidential`). The platform creates an [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) `Sandbox`, runs the selected runtime (Claude Code, Codex CLI, or OpenHands) inside it, and the agent opens a pull request. Status and the pull-request link come back to Slack and the web UI.
 
-The agent runs with the requester's GitHub permissions. The sandbox never receives a GitHub token or an Anthropic key. An Envoy sidecar sends HTTP to an egress proxy, and only that proxy reads AWS Secrets Manager. Egress is deny-by-default. Only the `internal` information class can start a session.
+The agent runs with the requester's GitHub permissions, or with a service-account installation token when the principal is a service account. The sandbox never receives a GitHub token or a model key. An Envoy sidecar sends HTTP to an egress proxy, and only that proxy reads AWS Secrets Manager. Egress is deny-by-default. A denied destination returns `request_egress` guidance. A person approves or denies that request from the web UI or Slack, the proxy updates the session allowlist, and Temporal receives `approval_decided`. The text the agent writes is shown to the reviewer and is not scored.
+
+`confidential` is routed only to in-VPC vLLM or SGLang. `internal` may use an approved external model. Optional PII masking tokenizes the external prompt and restores the response. Unknown classes fail closed. A class can be raised with an owner approval and cannot be lowered.
+
+[FEATURES.md](FEATURES.md) maps all 52 spec features to a code path, a test, and an honest status.
 
 Production is Amazon EKS. Local development is kind (runc) plus docker-compose for Postgres, Temporal, and the control plane. Nothing in this repo applies Terraform to a live account.
 
@@ -42,21 +46,27 @@ On kind, the ALB, RDS, and Secrets Manager are replaced by port-forwards, Postgr
 
 | Path | What it is |
 | --- | --- |
-| `apps/web` | Next.js session list, detail, and the internal API |
-| `apps/slack-gateway` | Slack Bolt. Dev mode logs notifications instead of calling Slack |
-| `apps/oidc-stub` | Local OIDC issuer. Not a production IdP |
-| `apps/webhook-gateway` | Phase 3 stub |
-| `services/worker` | Temporal `SessionWorkflow` |
+| `apps/web` | Next.js sessions, approvals, KPI, preview, and terminal |
+| `apps/slack-gateway` | Slack Bolt. Real `chat.postMessage` when a bot token is set; dev mode logs |
+| `apps/oidc-stub` | Local OIDC issuer with PKCE. Not a production IdP |
+| `apps/webhook-gateway` | GitHub, Slack, GitLab, and Alertmanager signature checks |
+| `services/worker` | Temporal `SessionWorkflow`, approval and takeover signals, AI workflow steps |
 | `services/sandbox-launcher` | Creates and deletes `Sandbox` objects |
-| `services/egress-proxy` | Allowlist and credential injection |
-| `services/llm-gateway` | Model-route allow or deny. Holds no API keys |
-| `services/trigger-engine`, `services/mcp-server` | Later-phase stubs |
+| `services/egress-proxy` | Allowlist, credential injection, and approval grants |
+| `services/llm-gateway` | Class routing, optional PII mask, mock local model |
+| `services/trigger-engine` | CEL filters, cron schedules, launch limits |
+| `services/mcp-server` | Class-gated tool HTTP API |
 | `packages/db` | Postgres migrations and store |
+| `packages/kpi`, `packages/oidc`, `packages/preview`, `packages/terminal` | Dashboard math, PKCE, preview proxy, audited terminal |
 | `images/workspace-base` | Fake `claude` that commits and opens a pull request |
+| `images/workspace-dev`, `images/workspace-light` | Heavier and lighter session images. No dockerd |
 | `deploy/helm/agent-platform` | Chart. `values-kind.yaml` and `values-eks.yaml` |
-| `deploy/terraform` | EKS, gVisor node group, IRSA, RDS, ECR, Secrets Manager |
-| `docs/adr` | Decisions, including language, agent-sandbox, and EKS |
+| `deploy/helm/vllm`, `deploy/helm/presidio` | In-VPC model and the Presidio analyzer |
+| `deploy/terraform` | EKS, gVisor and GPU node groups, IRSA, RDS, ECR, ALB controller |
+| `docs/adr` | Decisions |
 | `docs/spikes.md` | Open spikes |
+| `usecases/` | Use-case templates |
+| `FEATURES.md` | Spec feature to code, test, and status |
 
 ## Run locally
 
@@ -72,7 +82,7 @@ npm run start -w @agent-platform/worker
 npm run start -w @agent-platform/slack-gateway
 ```
 
-Open `http://127.0.0.1:3000/login`. The login page sends you through the OIDC stub as `ada`. `DEV_AUTH=1` also accepts `X-Dev-User` on the API. Slack dev mode does not need a Slack app.
+Open `http://127.0.0.1:3000/login`. Continue runs the OIDC authorization-code flow with PKCE against the local issuer and signs you in as `ada`. `DEV_AUTH=1` also accepts `X-Dev-User` on the API. Slack dev mode does not need a Slack app. Set `SLACK_BOT_TOKEN` to deliver with `chat.postMessage`. Set `EGRESS_PROXY_URL` (for example `http://127.0.0.1:8080`) so an approval decision updates the proxy allowlist.
 
 The compose file does not start a Kubernetes cluster. Sandboxes need kind:
 
@@ -80,7 +90,7 @@ The compose file does not start a Kubernetes cluster. Sandboxes need kind:
 bash tests/e2e/kind.sh
 ```
 
-That builds the proxy, mock GitHub, and workspace images, installs agent-sandbox v1.0.14, applies the kind Helm values, and runs one fake agent. The script checks that mock GitHub recorded a pull request and that the sandbox pod spec does not contain `kind-fixture-token`.
+That builds the proxy, llm-gateway, trigger-engine, mock GitHub, and workspace images, installs agent-sandbox v1.0.14, applies the kind Helm values with the mock local model and the trigger engine, and runs one fake agent. The script checks the pull request, the absence of `kind-fixture-token` on the sandbox pod, an egress approval grant, a confidential completion against the mock local model, a CEL match and a rejected CEL expression, and the session takeover unit test.
 
 Kind nodes do not run gVisor. `runtimeClassName` is empty there, so the pod uses runc. Kind's default CNI does not enforce `NetworkPolicy`; the policy is still applied, and EKS enforces it with the VPC CNI plus security groups for pods. Kind publishes the proxy as a headless service. The end-to-end script also scales CoreDNS to one replica, because a kernel without the `xt_statistic` module cannot program kube-proxy rules for a multi-endpoint service, and that failure blocks DNS. EKS is unaffected. See [docs/adr/0005-network-policy.md](docs/adr/0005-network-policy.md).
 
@@ -97,7 +107,7 @@ make e2e           # kind
 
 ## EKS
 
-[docs/adr/0003-eks-gvisor.md](docs/adr/0003-eks-gvisor.md) is the decision. Short version: Terraform, not eksctl. The gVisor node group is Amazon Linux 2023 with `runsc` installed from the launch template, because Bottlerocket's read-only root cannot install `runsc` from user data. A Kata bare-metal node group exists and is off (`enable_kata_bare_metal` defaults to false).
+[docs/adr/0003-eks-gvisor.md](docs/adr/0003-eks-gvisor.md) is the node decision. Short version: Terraform, not eksctl. The gVisor node group is Amazon Linux 2023 with `runsc` installed from the launch template, because Bottlerocket's read-only root cannot install `runsc` from user data. A Kata bare-metal node group exists and is off (`enable_kata_bare_metal` defaults to false). A GPU node group uses the EKS NVIDIA AMI and is defined for vLLM. The AWS Load Balancer Controller is a `helm_release` on the existing IRSA role. `make tf-validate` does not apply any of this.
 
 Helm production values are `deploy/helm/agent-platform/values-eks.yaml`. Account ids, role ARNs, and the security group id in that file are placeholders (`000000000000`). Secret values are not in the chart. The proxy receives Secrets Manager ids and reads them with IRSA. `agent-platform-internal` and `agent-platform-db` are Kubernetes secrets created out of band.
 
@@ -108,13 +118,16 @@ helm template agent-platform deploy/helm/agent-platform \
 
 ## What is stubbed
 
-- The workspace `claude` binary is a fake agent unless you copy a real CLI to `/usr/local/bin/claude-code` and set `AGENT_RUNTIME=claude`. The real CLI is still given `ANTHROPIC_API_KEY=placeholder`.
-- GitHub App user-to-server refresh is implemented and tested against an HTTP fake. No PEM is committed. On EKS the proxy loads the PEM and the OAuth client secret from Secrets Manager. Kind uses the mock scheme.
-- Slack delivery is a log line when `SLACK_DEV_MODE=1` or no bot token is set.
-- OIDC is a local issuer. Point `OIDC_ISSUER` at the real IdP before production.
-- `confidential` is in the catalog and disabled. The Phase 1 code lock rejects it even if the YAML flag is flipped. Takeover returns 501. Approval and trigger signals are recorded and ignored.
-- The warm pool is rendered on EKS so the image can be pre-pulled. Per-session env forces a cold `Sandbox`. See [docs/adr/0006-warm-pool.md](docs/adr/0006-warm-pool.md).
-- The AWS Load Balancer Controller IAM role is created. The controller Deployment is not applied.
+The full list, with the reason for each row, is [FEATURES.md](FEATURES.md). The ones that are easy to misread:
+
+- The workspace `claude` binary is a fake agent unless you copy a real CLI to `/usr/local/bin/claude-code` and set `AGENT_RUNTIME=claude`. Codex and OpenHands are selected by command line. Their binaries are not in the image. The real CLI is still given `ANTHROPIC_API_KEY=placeholder`.
+- GitHub App user-to-server and installation-token refresh are implemented and tested against an HTTP fake. No PEM is committed. On EKS the proxy loads the PEM and the OAuth client secret from Secrets Manager. Kind uses the mock scheme.
+- Slack delivery is a log line when `SLACK_DEV_MODE=1` or no bot token is set. With a real token it calls `chat.postMessage`.
+- OIDC is the authorization-code flow with PKCE. The local issuer is `apps/oidc-stub`. Point `OIDC_ISSUER` at the company IdP before production.
+- A CEL or cron match does not open a session. The trigger engine records `SessionNeeded`.
+- The warm-pool claim builder sets per-session env and rejects secrets. The launcher still creates a cold `Sandbox`. See [docs/adr/0006-warm-pool.md](docs/adr/0006-warm-pool.md).
+- vLLM, Presidio, the GPU node group, and the load balancer controller validate. They are not applied.
+- Docker-in-sandbox is a Dockerfile with tini and no `docker.sock`. gVisor cannot run dockerd.
 
 ## Open spikes
 

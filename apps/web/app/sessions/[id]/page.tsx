@@ -25,6 +25,9 @@ export default function SessionDetailPage() {
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [tab, setTab] = useState<"chat" | "changes" | "preview" | "terminal">("chat");
+  const [command, setCommand] = useState("git status");
+  const [terminal, setTerminal] = useState("");
 
   useEffect(() => {
     let stopped = false;
@@ -70,6 +73,27 @@ export default function SessionDetailPage() {
     await fetch(`/api/sessions/${id}/cancel`, { method: "POST" });
   }
 
+  async function takeover() {
+    const response = await fetch(`/api/sessions/${id}/takeover`, { method: "POST" });
+    if (!response.ok) {
+      const body = (await response.json()) as { error?: string; guidance?: string };
+      setError(body.guidance || body.error || "Could not take over");
+      return;
+    }
+    window.location.reload();
+  }
+
+  async function runCommand(event: FormEvent) {
+    event.preventDefault();
+    const response = await fetch(`/api/sessions/${id}/terminal`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ command }),
+    });
+    const body = (await response.json()) as { output?: string; error?: string };
+    setTerminal(body.output || body.error || "");
+  }
+
   if (!session) return <p className="text-sm text-stone-500">Loading session…</p>;
 
   return (
@@ -89,12 +113,35 @@ export default function SessionDetailPage() {
       ) : (
         <p className="mt-4 text-sm text-stone-500">Pull request link appears here when the agent opens one.</p>
       )}
+      <div className="mt-6 flex gap-2">
+        {(["chat", "changes", "preview", "terminal"] as const).map((name) => (
+          <button key={name} type="button" onClick={() => setTab(name)} className={`rounded-md px-3 py-1 text-sm ${tab === name ? "bg-stone-900 text-white" : "border border-stone-300"}`}>
+            {name}
+          </button>
+        ))}
+      </div>
       <div className="mt-6 flex gap-3">
         <button type="button" onClick={() => void cancel()} className="rounded-md border border-stone-300 px-3 py-2 text-sm">
           Cancel
         </button>
+        <button type="button" onClick={() => void takeover()} className="rounded-md border border-stone-300 px-3 py-2 text-sm">
+          Take over
+        </button>
       </div>
-      <form onSubmit={(event) => void send(event)} className="mt-6 flex gap-2">
+      {tab === "changes" ? (
+        <p className="mt-4 text-sm text-stone-700">{session.prUrl ? `Pull request ${session.prUrl}` : "No pull request yet. CI status appears when a webhook records it."}</p>
+      ) : null}
+      {tab === "preview" ? (
+        <iframe title="preview" className="mt-4 h-64 w-full rounded-md border border-stone-200" src={`/api/sessions/${id}/preview?path=/`} />
+      ) : null}
+      {tab === "terminal" ? (
+        <form onSubmit={(event) => void runCommand(event)} className="mt-4 space-y-2">
+          <input value={command} onChange={(event) => setCommand(event.target.value)} className="w-full rounded-md border border-stone-300 px-3 py-2 font-mono text-sm" />
+          <button className="rounded-md bg-stone-900 px-3 py-2 text-sm text-white" type="submit">Run</button>
+          <pre className="rounded-md bg-stone-950 p-3 text-xs text-stone-100">{terminal}</pre>
+        </form>
+      ) : null}
+      {tab === "chat" ? <form onSubmit={(event) => void send(event)} className="mt-6 flex gap-2">
         <input
           value={message}
           onChange={(event) => setMessage(event.target.value)}
@@ -104,15 +151,15 @@ export default function SessionDetailPage() {
         <button className="rounded-md bg-stone-900 px-3 py-2 text-sm text-white" type="submit">
           Send
         </button>
-      </form>
+      </form> : null}
       {error ? <p className="mt-2 text-sm text-red-700">{error}</p> : null}
-      <ol className="mt-6 space-y-2">
+      {tab === "chat" ? <ol className="mt-6 space-y-2">
         {events.map((item) => (
           <li key={item.seq} className="rounded-md bg-stone-50 px-3 py-2 font-mono text-xs">
             {item.seq} {item.kind} {JSON.stringify(item.payload)}
           </li>
         ))}
-      </ol>
+      </ol> : null}
     </section>
   );
 }

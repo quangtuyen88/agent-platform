@@ -171,6 +171,13 @@ spec:
         ports:
         - name: http
           containerPort: 8081
+        env:
+        - name: LOCAL_MODEL_MODE
+          value: {{ .Values.llmGateway.localModelMode | default "" | quote }}
+        - name: MASK_PII
+          value: {{ ternary "1" "0" .Values.llmGateway.maskPII | quote }}
+        - name: PRESIDIO_URL
+          value: {{ .Values.llmGateway.presidioURL | default "" | quote }}
         readinessProbe:
           httpGet:
             path: /healthz

@@ -21,6 +21,9 @@ func main() {
 		Handler: &llmgateway.Server{
 			Policy:        set,
 			InternalToken: os.Getenv("INTERNAL_API_TOKEN"),
+			LocalUpstream: os.Getenv("LOCAL_MODEL_UPSTREAM"),
+			LocalMode:     os.Getenv("LOCAL_MODEL_MODE"),
+			MaskInternal:  os.Getenv("MASK_PII") == "1",
 		},
 		ReadHeaderTimeout: 5 * time.Second,
 	}

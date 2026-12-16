@@ -1,0 +1,6 @@
+apiVersion: v2
+name: vllm
+description: In-VPC vLLM or SGLang for confidential sessions. Not applied by this repository.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

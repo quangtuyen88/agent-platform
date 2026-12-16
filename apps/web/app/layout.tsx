@@ -15,7 +15,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             <a href="/sessions" className="text-lg font-semibold tracking-tight">
               Agent Platform
             </a>
-            <span className="text-sm text-stone-500">Phase 1 · class internal</span>
+            <nav className="flex gap-4 text-sm text-stone-600">
+              <a href="/sessions">Sessions</a>
+              <a href="/approvals">Approvals</a>
+              <a href="/kpi">KPI</a>
+            </nav>
           </div>
         </header>
         <main className="mx-auto max-w-5xl px-6 py-8">{children}</main>

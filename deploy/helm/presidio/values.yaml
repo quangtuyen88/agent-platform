@@ -1,0 +1,2 @@
+namespace: agent-platform
+image: mcr.microsoft.com/presidio-analyzer:2.2.354

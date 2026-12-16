@@ -6,7 +6,7 @@ These are not Phase 1. The code and the Terraform default leave them off.
 
 The sandbox image runs a fake `claude` that commits and opens a pull request through the proxy. `AGENT_RUNTIME=claude` execs `/usr/local/bin/claude-code` when that binary is baked into the image. It still receives `ANTHROPIC_API_KEY=placeholder` and `ANTHROPIC_BASE_URL` pointed at the proxy's `/llm/anthropic` prefix.
 
-What is not proven: the real Claude Code CLI, Codex, or a local vLLM/SGLang server behind the LLM gateway. The gateway only answers whether a class may use a route. It does not hold a provider key.
+What is not proven: the real Claude Code CLI, Codex, or a GPU-backed vLLM/SGLang process. The gateway routes `confidential` to a local upstream and can answer from `LOCAL_MODEL_MODE=mock`. It does not hold a provider key. The Helm chart and the GPU node group are validated and not applied.
 
 ## gVisor and Kata for Docker-in-sandbox
 

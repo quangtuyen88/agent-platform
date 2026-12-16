@@ -57,12 +57,29 @@ func TestBuildUsesDeckLimitsAndNeverRestarts(t *testing.T) {
 	}
 }
 
-func TestConfidentialRejected(t *testing.T) {
+func TestUnknownClassFailsClosed(t *testing.T) {
 	req := sample()
-	req.InfoClass = "confidential"
+	req.InfoClass = "secret"
 	_, _, err := Build(req)
 	if err == nil || !strings.Contains(err.Error(), "fails closed") {
 		t.Fatal(err)
+	}
+}
+
+func TestConfidentialSandboxAndCodexCommand(t *testing.T) {
+	req := sample()
+	req.InfoClass = "confidential"
+	req.Runtime = "codex"
+	req.Skills = []string{"review"}
+	_, raw, err := Build(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, want := range []string{"value: confidential", "- codex", "- exec", "value: review"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %s\n%s", want, text)
+		}
 	}
 }
 

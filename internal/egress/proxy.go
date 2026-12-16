@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/agent-platform/agent-platform/internal/approval"
 	"github.com/agent-platform/agent-platform/internal/audit"
 	"github.com/agent-platform/agent-platform/internal/credentials"
 	"github.com/agent-platform/agent-platform/internal/policy"
@@ -85,17 +86,19 @@ func (s *ArtifactStore) Get(sessionID string) (Artifact, bool) {
 
 // Config wires the proxy.
 type Config struct {
-	Policy            *policy.Set
-	Resolver          *credentials.Resolver
-	Audit             audit.Writer
-	Control           ControlPlane
-	GitHubUpstream    string
-	AnthropicUpstream string
-	LLMGatewayURL     string
-	InternalToken     string
-	Standalone        bool
-	HTTP              *http.Client
-	Artifacts         *ArtifactStore
+	Policy             *policy.Set
+	Resolver           *credentials.Resolver
+	Audit              audit.Writer
+	Control            ControlPlane
+	GitHubUpstream     string
+	AnthropicUpstream  string
+	LLMGatewayURL      string
+	LocalModelUpstream string
+	InternalToken      string
+	Standalone         bool
+	HTTP               *http.Client
+	Artifacts          *ArtifactStore
+	Book               *approval.Book
 }
 
 // Proxy is an HTTP handler.
@@ -111,6 +114,9 @@ func New(cfg Config) *Proxy {
 	}
 	if cfg.Artifacts == nil {
 		cfg.Artifacts = NewArtifactStore()
+	}
+	if cfg.Book == nil {
+		cfg.Book = approval.NewBook(cfg.Policy)
 	}
 	if cfg.HTTP == nil {
 		cfg.HTTP = &http.Client{
@@ -133,6 +139,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.probe(w, r)
 	case r.URL.Path == "/internal/artifacts":
 		p.artifacts(w, r)
+	case r.URL.Path == "/internal/egress-requests" && r.Method == http.MethodPost:
+		p.openApproval(w, r)
+	case strings.HasPrefix(r.URL.Path, "/internal/approvals/") && strings.HasSuffix(r.URL.Path, "/decision") && r.Method == http.MethodPost:
+		p.decideApproval(w, r)
 	case strings.HasPrefix(r.URL.Path, "/github/"):
 		rest := strings.TrimPrefix(r.URL.Path, "/github")
 		p.forward(w, r, logicalGitHub, githubPort, p.cfg.GitHubUpstream, rest, "mock-github")
@@ -213,14 +223,21 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, host string, por
 		p.deny(w, r, sessionID, decision)
 		return
 	}
-	if host == logicalAnthropic && p.cfg.LLMGatewayURL != "" {
-		allowed, guidance, err := p.askLLM(r.Context(), sessionID, authz.InfoClass, r.Header.Get("X-Model"))
+	if host == logicalAnthropic && (p.cfg.LLMGatewayURL != "" || p.cfg.LocalModelUpstream != "") {
+		allowed, route, guidance, err := p.askLLM(r.Context(), sessionID, authz.InfoClass, r.Header.Get("X-Model"))
 		if err != nil || !allowed {
 			if guidance == "" {
 				guidance = "Model route denied."
 			}
 			p.deny(w, r, sessionID, policy.Decision{Allow: false, InfoClass: authz.InfoClass, Reason: "model_route_denied", Guidance: guidance})
 			return
+		}
+		if route == "local" {
+			if p.cfg.LocalModelUpstream == "" {
+				p.deny(w, r, sessionID, policy.Decision{Allow: false, InfoClass: authz.InfoClass, Reason: "local_model_unconfigured", Guidance: "Confidential traffic has no in-VPC model upstream."})
+				return
+			}
+			upstream = p.cfg.LocalModelUpstream
 		}
 	}
 	scheme := authz.Scheme
@@ -320,26 +337,122 @@ func (p *Proxy) authorize(ctx context.Context, sessionID, host, method, path str
 		}
 		if !policy.Phase1Allows(authz.InfoClass) {
 			authz.Allow = false
-			authz.Reason = "class_not_enabled_in_phase1"
+			authz.Reason = "class_unknown"
 			authz.Guidance = policy.ClassGuidance(authz.InfoClass)
 		}
 		classDecision := p.cfg.Policy.Decide(authz.InfoClass, host, method, path, port)
+		authz, classDecision = p.applyGrant(sessionID, host, method, path, port, authz, classDecision)
 		return authz, classDecision, true
 	}
 	if !p.cfg.Standalone {
 		return Authz{Allow: false, Reason: "no_control_plane", Guidance: "The proxy has no control plane."}, decision, true
 	}
-	return Authz{Allow: decision.Allow, InfoClass: "internal", PrincipalID: "standalone", Scheme: "", Reason: decision.Reason, Guidance: decision.Guidance}, decision, true
+	authz := Authz{Allow: decision.Allow, InfoClass: "internal", PrincipalID: "standalone", Scheme: "", Reason: decision.Reason, Guidance: decision.Guidance}
+	authz, decision = p.applyGrant(sessionID, host, method, path, port, authz, decision)
+	return authz, decision, true
 }
 
-func (p *Proxy) askLLM(ctx context.Context, sessionID, class, model string) (bool, string, error) {
+func (p *Proxy) applyGrant(sessionID, host, method, path string, port int, authz Authz, decision policy.Decision) (Authz, policy.Decision) {
+	if (decision.Allow && authz.Allow) || p.cfg.Book == nil {
+		return authz, decision
+	}
+	class := authz.InfoClass
+	if class == "" {
+		class = decision.InfoClass
+	}
+	if class == "confidential" && (strings.EqualFold(host, logicalAnthropic) || strings.EqualFold(host, "api.openai.com")) {
+		return authz, decision
+	}
+	if p.cfg.Book.Allows(sessionID, host, method, path, port) {
+		authz.Allow = true
+		authz.Reason = "approval_grant"
+		decision.Allow = true
+		decision.Reason = "approval_grant"
+		decision.Guidance = ""
+	}
+	return authz, decision
+}
+
+func (p *Proxy) openApproval(w http.ResponseWriter, r *http.Request) {
+	if !p.internalOK(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var body struct {
+		SessionID    string `json:"session_id"`
+		Host         string `json:"host"`
+		Port         int    `json:"port"`
+		Method       string `json:"method"`
+		PathPrefix   string `json:"path_prefix"`
+		Kind         string `json:"kind"`
+		CurrentClass string `json:"current_class"`
+		TargetClass  string `json:"target_class"`
+		AgentReason  string `json:"agent_reason"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if body.Kind == "" {
+		body.Kind = "egress"
+	}
+	item, err := p.cfg.Book.Open(approval.Request{
+		Kind: body.Kind, SessionID: body.SessionID, Host: body.Host, Port: body.Port,
+		Method: body.Method, PathPrefix: body.PathPrefix, CurrentClass: body.CurrentClass,
+		TargetClass: body.TargetClass, AgentReason: body.AgentReason,
+	})
+	if err != nil {
+		p.writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	p.writeJSON(w, http.StatusCreated, item)
+}
+
+func (p *Proxy) decideApproval(w http.ResponseWriter, r *http.Request) {
+	if !p.internalOK(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/internal/approvals/"), "/decision")
+	var body struct {
+		Status    string `json:"status"`
+		DecidedBy string `json:"decided_by"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	item, err := p.cfg.Book.Decide(id, body.Status, body.DecidedBy)
+	if err != nil {
+		p.writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	w.Header().Set("X-Connection-Generation", strconvItoa(item.Generation))
+	p.writeJSON(w, http.StatusOK, item)
+}
+
+func strconvItoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [16]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}
+
+func (p *Proxy) askLLM(ctx context.Context, sessionID, class, model string) (bool, string, string, error) {
 	if model == "" {
 		model = "claude-sonnet"
 	}
 	payload, _ := json.Marshal(map[string]string{"session_id": sessionID, "info_class": class, "model": model})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(p.cfg.LLMGatewayURL, "/")+"/internal/llm/authorize", bytes.NewReader(payload))
 	if err != nil {
-		return false, "", err
+		return false, "", "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if p.cfg.InternalToken != "" {
@@ -347,17 +460,18 @@ func (p *Proxy) askLLM(ctx context.Context, sessionID, class, model string) (boo
 	}
 	res, err := p.cfg.HTTP.Do(req)
 	if err != nil {
-		return false, "", err
+		return false, "", "", err
 	}
 	defer res.Body.Close()
 	var parsed struct {
 		Allow    bool   `json:"allow"`
+		Route    string `json:"route"`
 		Guidance string `json:"guidance"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&parsed); err != nil {
-		return false, "", err
+		return false, "", "", err
 	}
-	return parsed.Allow, parsed.Guidance, nil
+	return parsed.Allow, parsed.Route, parsed.Guidance, nil
 }
 
 func (p *Proxy) deny(w http.ResponseWriter, r *http.Request, sessionID string, decision policy.Decision) {

@@ -11,4 +11,11 @@ policies:
       methods: [POST]
       path_prefix: /v1/
   confidential-minimal:
-    []
+    - host: api.github.com
+      port: 443
+      methods: [GET, POST, PATCH, PUT]
+      path_prefix: /repos/
+    - host: vllm.agent-platform.svc.cluster.local
+      port: 8000
+      methods: [POST]
+      path_prefix: /v1/

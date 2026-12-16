@@ -1,0 +1,12 @@
+name: meeting-minutes
+agent: claude-code
+principal: sa:notes
+env_profile: light
+info_class: internal
+runtime: claude-code
+tools: [github, docs-mcp]
+skills: [meeting-notes]
+trigger:
+  kind: schedule
+  cron: "0 9 * * 1"
+summary: Weekday notes and release notes as a documentation pull request. The light profile has no dev environment.

@@ -1,0 +1,9 @@
+name: exploratory-testing
+agent: openhands
+principal: requester
+env_profile: exploratory
+info_class: internal
+runtime: openhands
+tools: [github, preview]
+skills: [playwright]
+summary: Drive the unreleased preview with a headless browser and open a pull request for cross-feature bugs.

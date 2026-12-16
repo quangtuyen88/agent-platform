@@ -1,10 +1,9 @@
-id: pr-from-request
-phase: 1
-summary: A person asks from Slack or the web UI. The session opens a pull request on a branch.
+name: pr-from-request
+agent: claude-code
+principal: requester
+env_profile: dev-default
 info_class: internal
-steps:
-  - authenticate the person
-  - create a session and start SessionWorkflow
-  - create an agent-sandbox Sandbox
-  - run claude -p inside it, through the egress proxy
-  - record the pull request URL and post it back
+runtime: claude-code
+tools: [github]
+skills: []
+summary: A person asks in Slack or the web, and the agent opens a pull request.

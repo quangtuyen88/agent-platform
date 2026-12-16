@@ -88,21 +88,60 @@ func TestSuffixHostDoesNotMatch(t *testing.T) {
 	}
 }
 
-func TestConfidentialFailsClosedEvenIfEnabled(t *testing.T) {
+func TestConfidentialBlocksExternalModelsWhenEnabled(t *testing.T) {
 	flipped := strings.Replace(classesYAML, "id: confidential\n    rank: 20\n    description: confidential\n    enabled: false", "id: confidential\n    rank: 20\n    description: confidential\n    enabled: true", 1)
-	set, err := Parse([]byte(flipped), []byte(allowYAML))
+	flipped = strings.Replace(flipped, "allowed_models: []", "allowed_models: [vllm, sglang]", 1)
+	allow := strings.Replace(allowYAML, "confidential-minimal: []", `confidential-minimal:
+    - host: api.github.com
+      port: 443
+      methods: [GET, POST]
+      path_prefix: /repos/
+    - host: api.anthropic.com
+      port: 443
+      methods: [POST]
+      path_prefix: /v1/`, 1)
+	set, err := Parse([]byte(flipped), []byte(allow))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !set.Enabled("confidential") {
+		t.Fatal("enabled confidential must be accepted")
+	}
+	gh := set.Decide("confidential", "api.github.com", "POST", "/repos/acme/app/pulls", 443)
+	if !gh.Allow {
+		t.Fatal(gh)
+	}
+	llm := set.Decide("confidential", "api.anthropic.com", "POST", "/v1/messages", 443)
+	if llm.Allow || llm.Reason != "external_model_blocked" {
+		t.Fatal(llm)
+	}
+	if err := set.Raise("confidential", "internal"); err == nil {
+		t.Fatal("downgrade must be refused")
+	}
+	if err := set.Raise("internal", "confidential"); err != nil {
+		t.Fatal(err)
+	}
+	route := set.Route("confidential", "claude-sonnet")
+	if route.Allow {
+		t.Fatal(route)
+	}
+	local := set.Route("confidential", "vllm")
+	if !local.Allow || local.Policy != "local" {
+		t.Fatal(local)
+	}
+}
+
+func TestDisabledConfidentialFailsClosed(t *testing.T) {
+	set := testSet(t)
 	if set.Enabled("confidential") {
-		t.Fatal("phase 1 lock must ignore enabled: true on confidential")
+		t.Fatal("disabled confidential must stay closed")
 	}
 	d := set.Decide("confidential", "api.github.com", "POST", "/repos/acme/app/pulls", 443)
-	if d.Allow {
-		t.Fatal("confidential call must be denied")
+	if d.Allow || !strings.Contains(d.Guidance, "fails closed") {
+		t.Fatal(d)
 	}
-	if !strings.Contains(d.Guidance, "fails closed") {
-		t.Fatalf("guidance %q", d.Guidance)
+	if set.Decide("secret", "api.github.com", "GET", "/", 443).Allow {
+		t.Fatal("unknown class must fail closed")
 	}
 }
 
@@ -111,11 +150,17 @@ func TestRepoPolicyFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !set.Enabled("internal") || set.Enabled("confidential") {
-		t.Fatal("repo policy must enable only internal")
+	if !set.Enabled("internal") || !set.Enabled("confidential") {
+		t.Fatal("repo policy must enable internal and confidential")
 	}
 	if !set.Decide("internal", "api.github.com", "POST", "/repos/acme/app/pulls", 443).Allow {
 		t.Fatal("github pulls should be allowed")
+	}
+	if set.Decide("confidential", "api.anthropic.com", "POST", "/v1/messages", 443).Allow {
+		t.Fatal("confidential must not reach anthropic")
+	}
+	if !set.Route("confidential", "vllm").Allow {
+		t.Fatal("vllm is the confidential route")
 	}
 }
 

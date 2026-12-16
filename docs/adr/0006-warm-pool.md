@@ -10,6 +10,6 @@ Accepted
 
 ## Decision
 
-The launcher creates one cold `Sandbox` per session. Helm still renders a `SandboxTemplate` and a `SandboxWarmPool` when `warmPool.enabled` is true (it is, with one replica, in `values-eks.yaml`) so the workspace image can be pulled ahead of the first session. Claims are not used in Phase 1, and the launcher Role does not grant them.
+The launcher creates one cold `Sandbox` per session. Helm still renders a `SandboxTemplate` and a `SandboxWarmPool` when `warmPool.enabled` is true (it is, with one replica, in `values-eks.yaml`) so the workspace image can be pulled ahead of the first session. `internal/sandbox.Claim` builds a `SandboxClaim` with per-session env and rejects secret-looking values. The controller cold-starts that claim. The launcher does not submit it yet. See [0010](0010-gpu-alb-warm-env.md).
 
 The template sets `networkPolicyManagement: Unmanaged`, drops all capabilities, and does not add `SYS_ADMIN`, `NET_ADMIN`, or `NET_RAW`.

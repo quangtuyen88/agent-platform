@@ -223,16 +223,48 @@ export class PgStore implements SessionStore {
   }
 
   async getPrincipalBySlack(slackUserId: string): Promise<Principal | null> {
-    const result = await this.pool.query<{ id: string; kind: "person"; sso_sub: string | null; slack_user_id: string | null; name: string; max_class: string }>(
+    const result = await this.pool.query<{ id: string; kind: "person" | "service_account"; sso_sub: string | null; slack_user_id: string | null; name: string; max_class: string }>(
       "SELECT id, kind, sso_sub, slack_user_id, name, max_class FROM principals WHERE slack_user_id = $1",
       [slackUserId],
     );
     return mapPrincipal(result.rows[0]);
   }
+
+  async getPrincipal(id: string): Promise<Principal | null> {
+    const result = await this.pool.query<{ id: string; kind: "person" | "service_account"; sso_sub: string | null; slack_user_id: string | null; name: string; max_class: string }>(
+      "SELECT id, kind, sso_sub, slack_user_id, name, max_class FROM principals WHERE id = $1",
+      [id],
+    );
+    return mapPrincipal(result.rows[0]);
+  }
+
+  async updateOwner(id: string, ownerId: string): Promise<void> {
+    await this.pool.query("UPDATE sessions SET owner_id = $2 WHERE id = $1", [id, ownerId]);
+  }
+
+  async upsertServiceAccount(input: { name: string; maxClass: string }): Promise<Principal> {
+    const existing = await this.pool.query<{ id: string; kind: "service_account"; sso_sub: string | null; slack_user_id: string | null; name: string; max_class: string }>(
+      "SELECT id, kind, sso_sub, slack_user_id, name, max_class FROM principals WHERE kind = 'service_account' AND name = $1",
+      [input.name],
+    );
+    const found = mapPrincipal(existing.rows[0]);
+    if (found) return found;
+    const result = await this.pool.query<{ id: string }>(
+      `INSERT INTO principals (id, kind, name, max_class) VALUES (gen_random_uuid(), 'service_account', $1, $2) RETURNING id`,
+      [input.name, input.maxClass],
+    );
+    const id = result.rows[0]?.id;
+    if (!id) throw new Error("service account insert failed");
+    return { id, kind: "service_account", ssoSub: null, slackUserId: null, name: input.name, maxClass: input.maxClass };
+  }
+
+  async raiseClass(id: string, infoClass: string): Promise<void> {
+    await this.pool.query("UPDATE sessions SET info_class_id = $2, connection_generation = connection_generation + 1 WHERE id = $1", [id, infoClass]);
+  }
 }
 
 function mapPrincipal(
-  row: { id: string; kind: "person"; sso_sub: string | null; slack_user_id: string | null; name: string; max_class: string } | undefined,
+  row: { id: string; kind: "person" | "service_account"; sso_sub: string | null; slack_user_id: string | null; name: string; max_class: string } | undefined,
 ): Principal | null {
   if (!row) return null;
   return { id: row.id, kind: row.kind, ssoSub: row.sso_sub, slackUserId: row.slack_user_id, name: row.name, maxClass: row.max_class };
