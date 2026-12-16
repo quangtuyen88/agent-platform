@@ -9,24 +9,26 @@ import (
 	"time"
 
 	"github.com/agent-platform/agent-platform/internal/policy"
+	"github.com/agent-platform/agent-platform/internal/profiles"
 	"github.com/agent-platform/agent-platform/internal/sandbox"
 )
 
 // CreateRequest is the only input the worker may send. There is no env map:
 // the launcher builds the pod environment itself.
 type CreateRequest struct {
-	SessionID        string             `json:"sessionId"`
-	Namespace        string             `json:"namespace"`
-	Repo             string             `json:"repo"`
-	Task             string             `json:"task"`
-	InfoClass        string             `json:"infoClass"`
-	Image            string             `json:"image"`
-	Runtime          string             `json:"runtime"`
-	RuntimeClassName string             `json:"runtimeClassName"`
-	TTLSeconds       int                `json:"ttlSeconds"`
-	ProxyServiceDNS  string             `json:"proxyServiceDns"`
-	Relay            string             `json:"relay"`
-	Resources        sandbox.Resources  `json:"resources"`
+	SessionID        string            `json:"sessionId"`
+	Namespace        string            `json:"namespace"`
+	Repo             string            `json:"repo"`
+	Task             string            `json:"task"`
+	InfoClass        string            `json:"infoClass"`
+	EnvProfile       string            `json:"envProfile"`
+	Image            string            `json:"image"`
+	Runtime          string            `json:"runtime"`
+	RuntimeClassName string            `json:"runtimeClassName"`
+	TTLSeconds       int               `json:"ttlSeconds"`
+	ProxyServiceDNS  string            `json:"proxyServiceDns"`
+	Relay            string            `json:"relay"`
+	Resources        sandbox.Resources `json:"resources"`
 }
 
 // Applier creates and deletes Sandbox objects.
@@ -77,6 +79,17 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal(raw, &body); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
+	}
+	if body.EnvProfile != "" {
+		profile, err := profiles.Select(body.EnvProfile)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		body.Image = profile.Image
+		body.RuntimeClassName = profile.RuntimeClass
+		body.TTLSeconds = profile.TTLSeconds
+		body.Resources = sandbox.Resources{CPU: profile.CPU, Memory: profile.Memory, EphemeralStorage: profile.Ephemeral}
 	}
 	req := body.asSandbox(s.Defaults)
 	obj, raw, err := sandbox.Build(req)

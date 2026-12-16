@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { costPerMergedPr, prKpi, prsByDay, sessionKpi } from "./index.ts";
+import { costPerMergedPr, parsePrometheusScalar, prKpi, prsByDay, queryPrometheus, sessionKpi, weeklyUsage } from "./index.ts";
 
 const now = new Date("2026-12-16T00:00:00Z");
 
@@ -13,7 +13,7 @@ test("session kpi splits people from automation over 30 days", () => {
   assert.deepEqual(kpi, { human: 1, automatic: 1, users: 2, engineers: 1 });
 });
 
-test("pr kpi compares this week with the previous week", () => {
+test("pr kpi compares this week with the previous week", async () => {
   const kpi = prKpi([
     { authorKind: "agent", createdAt: "2026-12-14T00:00:00Z", mergedAt: "2026-12-15T00:00:00Z" },
     { authorKind: "human", createdAt: "2026-12-14T00:00:00Z", mergedAt: null },
@@ -29,4 +29,29 @@ test("pr kpi compares this week with the previous week", () => {
   assert.deepEqual(days["2026-12-14"], { agent: 1, human: 0, bot: 1 });
   assert.equal(costPerMergedPr([{ inputTokens: 100, outputTokens: 50, route: "local" }], 1), 150);
   assert.equal(costPerMergedPr([], 0), null);
+  const weekly = weeklyUsage({
+    sessions: [
+      { triggerSource: "schedule", principalKind: "service_account", createdAt: "2026-12-14T00:00:00Z", userId: "sa", engineer: false },
+      { triggerSource: "web", principalKind: "person", createdAt: "2026-01-01T00:00:00Z", userId: "old", engineer: true },
+    ],
+    pullRequests: [
+      { authorKind: "agent", createdAt: "2026-12-14T00:00:00Z", mergedAt: "2026-12-15T00:00:00Z" },
+      { authorKind: "human", createdAt: "2026-11-01T00:00:00Z", mergedAt: null },
+    ],
+    tokens: 42,
+    now,
+  });
+  assert.equal(weekly.automaticSessions, 1);
+  assert.equal(weekly.humanSessions, 0);
+  assert.equal(weekly.pullRequests, 1);
+  assert.equal(weekly.merged, 1);
+  assert.equal(weekly.tokens, 42);
+  assert.equal(parsePrometheusScalar({ data: { result: [{ value: [1, "15"] }] } }), 15);
+  let seen = "";
+  const tokens = await queryPrometheus("http://prometheus.local", "sum(agent_platform_llm_tokens_total)", async (url) => {
+    seen = String(url);
+    return new Response(JSON.stringify({ data: { result: [{ value: [1, "15"] }] } }), { status: 200 });
+  });
+  assert.equal(tokens, 15);
+  assert.match(seen, /sum\(agent_platform_llm_tokens_total\)/);
 });

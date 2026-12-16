@@ -28,6 +28,29 @@ func TestGitHubSignatureAndNormalize(t *testing.T) {
 	if label["name"] != "flaky-test" {
 		t.Fatal(event)
 	}
+	if AuthorKind("agent-platform[bot]") != "agent" || AuthorKind("dependabot[bot]") != "bot" || AuthorKind("ada") != "human" {
+		t.Fatal("author kind")
+	}
+	prBody := []byte(`{"action":"opened","sender":{"login":"agent-platform[bot]"},"repository":{"full_name":"acme/app"},"pull_request":{"number":7,"html_url":"https://github.com/acme/app/pull/7","merged":false,"user":{"login":"agent-platform[bot]"}}}`)
+	prEvent, err := NormalizeGitHub("pull_request", prBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prEvent["type"] != "pull_request.opened" {
+		t.Fatal(prEvent["type"])
+	}
+	repo, number, html, author, merged, ok := PullRequestFrom(prEvent)
+	if !ok || repo != "acme/app" || number != 7 || html == "" || author != "agent" || merged {
+		t.Fatal(repo, number, html, author, merged, ok)
+	}
+	alert, err := NormalizeAlertmanager([]byte(`{"status":"firing","alerts":[{"status":"firing","labels":{"severity":"critical"}}]}`))
+	if err != nil || alert["type"] != "firing" {
+		t.Fatal(alert, err)
+	}
+	labels := alert["commonLabels"].(map[string]any)
+	if labels["severity"] != "critical" {
+		t.Fatal(alert)
+	}
 }
 
 func TestSlackAndAlertSignatures(t *testing.T) {

@@ -6,6 +6,9 @@ interface KpiBody {
   sessions?: { human: number; automatic: number; users: number; engineers: number };
   pullRequests?: { agentShare: number; agentCreated: number; agentMerged: number; createdDelta: number; mergedDelta: number };
   byDay?: Record<string, { agent: number; human: number; bot: number }>;
+  tokens?: number;
+  costPerMergedPr?: number | null;
+  weekly?: { humanSessions: number; automaticSessions: number; pullRequests: number; merged: number; tokens: number };
   error?: string;
 }
 
@@ -33,6 +36,14 @@ export default function KpiPage() {
         <Stat label="Agent PRs merged" value={body.pullRequests?.agentMerged} />
         <Stat label="Created vs last week" value={body.pullRequests?.createdDelta} />
       </div>
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Stat label="Tokens" value={body.tokens} />
+        <Stat label="Tokens per merged agent PR" value={body.costPerMergedPr ?? undefined} />
+        <Stat label="Weekly pull requests" value={body.weekly?.pullRequests} />
+      </div>
+      <p className="text-sm text-stone-600">
+        This week: {body.weekly?.humanSessions ?? "–"} human sessions, {body.weekly?.automaticSessions ?? "–"} automatic sessions, {body.weekly?.merged ?? "–"} merged pull requests.
+      </p>
       <ul className="space-y-2 text-sm">
         {days.map(([day, counts]) => (
           <li key={day} className="rounded-md border border-stone-200 bg-white px-3 py-2">

@@ -84,6 +84,42 @@ export function prsByDay(rows: KpiPullRequest[]): Record<string, { agent: number
   return out;
 }
 
+export interface WeeklyReport {
+  weekStart: string;
+  humanSessions: number;
+  automaticSessions: number;
+  pullRequests: number;
+  merged: number;
+  tokens: number;
+}
+
+export function weeklyUsage(input: { sessions: KpiSession[]; pullRequests: KpiPullRequest[]; tokens: number; now: Date }): WeeklyReport {
+  const start = input.now.getTime() - 7 * 24 * 60 * 60 * 1000;
+  const sessions = input.sessions.filter((row) => Date.parse(row.createdAt) >= start);
+  const pullRequests = input.pullRequests.filter((row) => Date.parse(row.createdAt) >= start);
+  return {
+    weekStart: new Date(start).toISOString(),
+    humanSessions: sessions.filter((row) => row.triggerSource === "slack" || row.triggerSource === "web").length,
+    automaticSessions: sessions.filter((row) => row.triggerSource === "schedule" || row.triggerSource === "event").length,
+    pullRequests: pullRequests.length,
+    merged: pullRequests.filter((row) => row.mergedAt && Date.parse(row.mergedAt) >= start).length,
+    tokens: input.tokens,
+  };
+}
+
+export function parsePrometheusScalar(body: unknown): number | null {
+  const value = (body as { data?: { result?: { value?: [number, string] }[] } }).data?.result?.[0]?.value?.[1];
+  if (value === undefined) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export async function queryPrometheus(base: string, query: string, fetchImpl: typeof fetch = fetch): Promise<number | null> {
+  const response = await fetchImpl(`${base.replace(/\/$/, "")}/api/v1/query?query=${encodeURIComponent(query)}`);
+  if (!response.ok) return null;
+  return parsePrometheusScalar(await response.json());
+}
+
 export function costPerMergedPr(usage: UsageRow[], mergedAgentPrs: number): number | null {
   if (mergedAgentPrs <= 0) return null;
   const tokens = usage.reduce((sum, row) => sum + row.inputTokens + row.outputTokens, 0);

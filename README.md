@@ -124,10 +124,10 @@ The full list, with the reason for each row, is [FEATURES.md](FEATURES.md). The 
 - GitHub App user-to-server and installation-token refresh are implemented and tested against an HTTP fake. No PEM is committed. On EKS the proxy loads the PEM and the OAuth client secret from Secrets Manager. Kind uses the mock scheme.
 - Slack delivery is a log line when `SLACK_DEV_MODE=1` or no bot token is set. With a real token it calls `chat.postMessage`.
 - OIDC is the authorization-code flow with PKCE. The local issuer is `apps/oidc-stub`. Point `OIDC_ISSUER` at the company IdP before production.
-- A CEL or cron match does not open a session. The trigger engine records `SessionNeeded`.
+- A schedule or webhook match opens a session through `POST /api/internal/sessions/open` when `CONTROL_PLANE_URL` is set.
 - The warm-pool claim builder sets per-session env and rejects secrets. The launcher still creates a cold `Sandbox`. See [docs/adr/0006-warm-pool.md](docs/adr/0006-warm-pool.md).
 - vLLM, Presidio, the GPU node group, and the load balancer controller validate. They are not applied.
-- Docker-in-sandbox is a Dockerfile with tini and no `docker.sock`. gVisor cannot run dockerd.
+- Docker-in-sandbox installs rootless dockerd in `images/workspace-dev` and selects the Kata runtime class from the pentest profile. gVisor cannot run dockerd. `enable_kata_bare_metal` stays false. See [docs/adr/0011-rootless-dockerd.md](docs/adr/0011-rootless-dockerd.md).
 
 ## Open spikes
 

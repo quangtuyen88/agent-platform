@@ -18,6 +18,37 @@ interface SessionEvent {
   payload: Record<string, unknown>;
 }
 
+function Changes({
+  id,
+  body,
+  onLoad,
+}: {
+  id: string;
+  body: { files: { filename: string; patch: string }[]; ci: { state: string; statuses: { context: string; state: string }[] } } | null;
+  onLoad: (body: { files: { filename: string; patch: string }[]; ci: { state: string; statuses: { context: string; state: string }[] } }) => void;
+}) {
+  useEffect(() => {
+    void fetch(`/api/sessions/${id}/changes`).then(async (response) => {
+      if (response.ok) onLoad((await response.json()) as { files: { filename: string; patch: string }[]; ci: { state: string; statuses: { context: string; state: string }[] } });
+    });
+  }, [id, onLoad]);
+  if (!body) return <p className="mt-4 text-sm text-stone-500">Loading diff and CI.</p>;
+  return (
+    <div className="mt-4 space-y-3 text-sm">
+      <p>CI {body.ci.state}</p>
+      <ul>
+        {body.ci.statuses.map((item) => (
+          <li key={item.context}>{item.context}: {item.state}</li>
+        ))}
+      </ul>
+      {body.files.length === 0 ? <p className="text-stone-500">No diff yet.</p> : null}
+      {body.files.map((file) => (
+        <pre key={file.filename} className="overflow-auto rounded-md bg-stone-950 p-3 text-xs text-stone-100">{file.filename}{"\n"}{file.patch}</pre>
+      ))}
+    </div>
+  );
+}
+
 export default function SessionDetailPage() {
   const params = useParams<{ id: string }>();
   const id = params.id;
@@ -28,6 +59,7 @@ export default function SessionDetailPage() {
   const [tab, setTab] = useState<"chat" | "changes" | "preview" | "terminal">("chat");
   const [command, setCommand] = useState("git status");
   const [terminal, setTerminal] = useState("");
+  const [changes, setChanges] = useState<{ files: { filename: string; patch: string }[]; ci: { state: string; statuses: { context: string; state: string }[] } } | null>(null);
 
   useEffect(() => {
     let stopped = false;
@@ -128,9 +160,7 @@ export default function SessionDetailPage() {
           Take over
         </button>
       </div>
-      {tab === "changes" ? (
-        <p className="mt-4 text-sm text-stone-700">{session.prUrl ? `Pull request ${session.prUrl}` : "No pull request yet. CI status appears when a webhook records it."}</p>
-      ) : null}
+      {tab === "changes" ? <Changes id={id} body={changes} onLoad={setChanges} /> : null}
       {tab === "preview" ? (
         <iframe title="preview" className="mt-4 h-64 w-full rounded-md border border-stone-200" src={`/api/sessions/${id}/preview?path=/`} />
       ) : null}

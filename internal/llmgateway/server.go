@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -74,6 +75,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		prompt := s.lastPrompt
 		s.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"prompt": prompt, "external_hits": s.externalHits})
+	case r.URL.Path == "/metrics" && r.Method == http.MethodGet:
+		s.metrics(w)
 	case r.URL.Path == "/internal/usage" && r.Method == http.MethodGet:
 		s.mu.Lock()
 		items := append([]Usage(nil), s.usage...)
@@ -83,6 +86,27 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mockLocal(w, r)
 	default:
 		http.NotFound(w, r)
+	}
+}
+
+func (s *Server) metrics(w http.ResponseWriter) {
+	s.mu.Lock()
+	usage := append([]Usage(nil), s.usage...)
+	s.mu.Unlock()
+	totals := map[string]int{}
+	for _, item := range usage {
+		route := item.Route
+		if route == "" {
+			route = "unknown"
+		}
+		totals[route+"|input"] += item.InputTokens
+		totals[route+"|output"] += item.OutputTokens
+	}
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	_, _ = fmt.Fprintf(w, "# TYPE agent_platform_llm_tokens_total counter\n")
+	for key, value := range totals {
+		parts := strings.Split(key, "|")
+		_, _ = fmt.Fprintf(w, "agent_platform_llm_tokens_total{route=%q,direction=%q} %d\n", parts[0], parts[1], value)
 	}
 }
 

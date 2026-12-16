@@ -186,4 +186,5 @@ if [ ! -d node_modules/@agent-platform/policy ]; then
   npm install --ignore-scripts --workspace @agent-platform/session --workspace @agent-platform/policy
 fi
 node --experimental-strip-types --test packages/session/src/session.test.ts
+go test ./internal/trigger/ ./internal/pentest/ ./internal/egress/ ./internal/profiles/ ./internal/launcher/ ./internal/webhooks/ ./internal/llmgateway/
 echo "e2e ok"

@@ -10,6 +10,8 @@
   },
   "dependencies": {
     "@agent-platform/api-types": "0.1.0",
+    "@agent-platform/changes": "0.1.0",
+    "@agent-platform/usecase-builder": "0.1.0",
     "@agent-platform/db": "0.1.0",
     "@agent-platform/kpi": "0.1.0",
     "@agent-platform/oidc": "0.1.0",

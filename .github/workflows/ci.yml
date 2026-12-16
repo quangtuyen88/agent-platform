@@ -32,8 +32,10 @@ jobs:
       - run: |
           curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
           curl -fsSL -L -o /tmp/kubeconform.tgz https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz
-          tar -C /tmp -xzf /tmp/kubeconform.tgz
-          sudo mv /tmp/kubeconform /usr/local/bin/kubeconform
+          rm -rf /tmp/kubeconform-bin
+          mkdir -p /tmp/kubeconform-bin
+          tar -C /tmp/kubeconform-bin -xzf /tmp/kubeconform.tgz
+          sudo install -m 0755 /tmp/kubeconform-bin/kubeconform /usr/local/bin/kubeconform
       - run: make helm-lint
 
   terraform:
@@ -42,7 +44,10 @@ jobs:
       - uses: actions/checkout@v6
       - run: |
           curl -fsSL -o /tmp/terraform.zip https://releases.hashicorp.com/terraform/1.10.3/terraform_1.10.3_linux_amd64.zip
-          sudo unzip -d /usr/local/bin /tmp/terraform.zip
+          rm -rf /tmp/terraform-bin
+          mkdir -p /tmp/terraform-bin
+          unzip -o -d /tmp/terraform-bin /tmp/terraform.zip
+          sudo install -m 0755 /tmp/terraform-bin/terraform /usr/local/bin/terraform
       - run: make tf-validate
 
   e2e:

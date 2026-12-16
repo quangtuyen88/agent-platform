@@ -164,6 +164,10 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: llm-gateway
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8081"
+        prometheus.io/path: "/metrics"
     spec:
       containers:
       - name: llm-gateway

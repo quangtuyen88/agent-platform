@@ -1,3 +1,11 @@
 # workspace-dev
 
-Phase 2 image. Heavier toolchain than `images/workspace-base`. Phase 1 builds only `workspace-base`, whose `claude` entrypoint is the fake agent unless a real CLI is copied to `/usr/local/bin/claude-code`.
+Rootless dockerd image for the pentest profile. Build from the repository root:
+
+```bash
+docker build -f images/workspace-dev/Dockerfile -t agent-platform/workspace-dev:dev .
+```
+
+gVisor cannot host dockerd. The launcher profile sets `runtimeClassName: kata`. `enable_kata_bare_metal` stays false until that node group is enabled. The image refuses `/var/run/docker.sock`.
+
+`pentest-check` reads `PENTEST_TARGET` and `PENTEST_ALLOWLIST`. It checks headers, cookies, TRACE, and a fixed canary on that host. It does not carry exploit payloads.

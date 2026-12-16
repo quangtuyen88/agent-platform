@@ -71,4 +71,10 @@ func TestPIIIsMaskedBeforeTheExternalRouteAndRestored(t *testing.T) {
 	if !strings.Contains(localRes.Body.String(), "ada@example.com") {
 		t.Fatal("in-VPC route should keep the original prompt")
 	}
+	metrics := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	metricsRes := httptest.NewRecorder()
+	srv.ServeHTTP(metricsRes, metrics)
+	if metricsRes.Code != http.StatusOK || !strings.Contains(metricsRes.Body.String(), "agent_platform_llm_tokens_total") {
+		t.Fatal(metricsRes.Body.String())
+	}
 }

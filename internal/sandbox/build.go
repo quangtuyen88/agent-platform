@@ -29,6 +29,13 @@ type Resources struct {
 }
 
 // DeckResources is the example from the sandboxing deck: 2 CPU, 8Gi memory, 20Gi ephemeral storage.
+func previewPort(req Request) int {
+	if req.PreviewPort > 0 {
+		return req.PreviewPort
+	}
+	return 3000
+}
+
 func DeckResources() Resources {
 	return Resources{CPU: "2", Memory: "8Gi", EphemeralStorage: "20Gi"}
 }
@@ -44,6 +51,7 @@ type Request struct {
 	Runtime          string
 	Skills           []string
 	RuntimeClassName string
+	PreviewPort      int
 	TTL              time.Duration
 	ProxyServiceDNS  string
 	Relay            string
@@ -116,6 +124,7 @@ func Build(req Request) (map[string]any, []byte, error) {
 		"imagePullPolicy": "IfNotPresent",
 		"command":         command,
 		"args":            args,
+		"ports":           []any{map[string]any{"name": "preview", "containerPort": int64(previewPort(req))}},
 		"env": []any{
 			map[string]any{"name": "SESSION_ID", "value": req.SessionID},
 			map[string]any{"name": "REPO", "value": req.Repo},
@@ -209,7 +218,7 @@ func Build(req Request) (map[string]any, []byte, error) {
 			},
 		},
 		"spec": map[string]any{
-			"service":         false,
+			"service":         true,
 			"operatingMode":   "Running",
 			"failedPodPolicy": "Retain",
 			"shutdownTime":    shutdown,

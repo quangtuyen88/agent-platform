@@ -15,6 +15,8 @@ llmGateway:
   presidioURL: http://presidio-analyzer.agent-platform.svc.cluster.local:3000
 triggerEngine:
   enabled: true
+terminal:
+  kubeExec: "1"
 mcp:
   enabled: true
 mockGithub:

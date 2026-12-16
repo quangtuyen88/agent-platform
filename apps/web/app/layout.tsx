@@ -11,13 +11,15 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="en">
       <body className="min-h-screen bg-stone-50 text-stone-900 antialiased">
         <header className="border-b border-stone-200 bg-white">
-          <div className="mx-auto flex max-w-5xl items-center justify-between px-6 py-4">
+          <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-6 py-4">
             <a href="/sessions" className="text-lg font-semibold tracking-tight">
               Agent Platform
             </a>
-            <nav className="flex gap-4 text-sm text-stone-600">
+            <nav className="flex flex-wrap gap-4 text-sm text-stone-600">
               <a href="/sessions">Sessions</a>
               <a href="/approvals">Approvals</a>
+              <a href="/usecases">Use cases</a>
+              <a href="/integrations">Integrations</a>
               <a href="/kpi">KPI</a>
             </nav>
           </div>

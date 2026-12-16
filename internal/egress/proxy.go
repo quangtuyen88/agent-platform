@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -99,6 +100,7 @@ type Config struct {
 	HTTP               *http.Client
 	Artifacts          *ArtifactStore
 	Book               *approval.Book
+	Conns              *ConnSet
 }
 
 // Proxy is an HTTP handler.
@@ -118,9 +120,23 @@ func New(cfg Config) *Proxy {
 	if cfg.Book == nil {
 		cfg.Book = approval.NewBook(cfg.Policy)
 	}
+	if cfg.Conns == nil {
+		cfg.Conns = NewConnSet()
+	}
 	if cfg.HTTP == nil {
+		dialer := &net.Dialer{Timeout: 10 * time.Second}
+		conns := cfg.Conns
 		cfg.HTTP = &http.Client{
 			Timeout: 30 * time.Second,
+			Transport: &http.Transport{
+				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					conn, err := dialer.DialContext(ctx, network, addr)
+					if err != nil {
+						return nil, err
+					}
+					return conns.Track(sessionFrom(ctx), conn), nil
+				},
+			},
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -271,7 +287,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, host string, por
 		return
 	}
 	target.RawQuery = r.URL.RawQuery
-	upReq, err := http.NewRequestWithContext(r.Context(), r.Method, target.String(), bytes.NewReader(body))
+	upReq, err := http.NewRequestWithContext(WithSession(r.Context(), sessionID), r.Method, target.String(), bytes.NewReader(body))
 	if err != nil {
 		http.Error(w, "bad upstream request", http.StatusBadGateway)
 		return
@@ -426,6 +442,9 @@ func (p *Proxy) decideApproval(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		p.writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
+	}
+	if item.Kind == "class_raise" && item.Status == "approved" {
+		_ = p.cfg.Conns.Close(item.SessionID)
 	}
 	w.Header().Set("X-Connection-Generation", strconvItoa(item.Generation))
 	p.writeJSON(w, http.StatusOK, item)

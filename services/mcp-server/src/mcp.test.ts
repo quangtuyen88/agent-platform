@@ -28,3 +28,21 @@ test("mcp http denies a confidential tool to an internal session", async () => {
   assert.equal(body.tools.includes("prod-logs-mcp"), true);
   await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
 });
+
+test("mcp json-rpc lists tools and refuses a class", async () => {
+  const server = createServer(handle);
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("no port");
+  const base = `http://127.0.0.1:${address.port}/mcp`;
+  const init = await fetch(base, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }) });
+  const initBody = (await init.json()) as { result?: { protocolVersion?: string } };
+  assert.equal(init.status, 200);
+  assert.equal(initBody.result?.protocolVersion, "2024-11-05");
+  const listed = await fetch(base, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: { info_class: "internal" } }) });
+  const listedBody = (await listed.json()) as { result?: { tools?: { name: string }[] } };
+  assert.equal(listedBody.result?.tools?.some((tool) => tool.name === "prod-logs-mcp"), false);
+  const denied = await fetch(base, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "prod-logs-mcp", info_class: "internal" } }) });
+  assert.equal(denied.status, 403);
+  await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+});

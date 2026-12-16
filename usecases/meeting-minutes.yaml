@@ -1,4 +1,5 @@
 name: meeting-minutes
+repo: acme/docs
 agent: claude-code
 principal: sa:notes
 env_profile: light

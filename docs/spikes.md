@@ -10,11 +10,9 @@ What is not proven: the real Claude Code CLI, Codex, or a GPU-backed vLLM/SGLang
 
 ## gVisor and Kata for Docker-in-sandbox
 
-Phase 1 drops all capabilities. The deck's `SYS_ADMIN`, `NET_ADMIN`, and `NET_RAW` are not granted, so a nested Docker daemon will not start.
+`images/workspace-dev` installs `docker.io` and starts rootless dockerd on a socket under `XDG_RUNTIME_DIR`. The entrypoint refuses `/var/run/docker.sock`. The pentest env profile sets `runtimeClassName: kata`. gVisor cannot host dockerd, and the gVisor pool still drops `SYS_ADMIN`, `NET_ADMIN`, and `NET_RAW`.
 
-gVisor on EKS is the AL2023 `runsc` install in the gVisor node group's launch template. Kind uses runc because kind nodes do not ship `runsc`.
-
-Kata is the alternative for workloads that need a VM boundary and `/dev/kvm`. `enable_kata_bare_metal` defaults to false. The metal launch template stops before installing Kata. Turning it on is a separate change: pin the Kata packages, add a `RuntimeClass`, and decide whether nested containers are worth the capability set. Do not grant those capabilities on the gVisor pool to "make Docker work."
+`enable_kata_bare_metal` defaults to false. The metal launch template stops before installing Kata. Turning it on is a separate change: pin the Kata packages and add a `RuntimeClass`. Do not grant those capabilities on the gVisor pool to "make Docker work." Kind uses runc because kind nodes do not ship `runsc`.
 
 ## TLS interception at the egress proxy
 

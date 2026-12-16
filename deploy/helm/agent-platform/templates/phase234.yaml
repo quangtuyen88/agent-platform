@@ -25,6 +25,15 @@ spec:
         env:
         - name: LISTEN
           value: ":8083"
+        - name: USECASES_DIR
+          value: /usecases
+        - name: CONTROL_PLANE_URL
+          value: {{ .Values.triggerEngine.controlPlaneURL | default (printf "http://web.%s.svc:3000" .Values.namespace) | quote }}
+        - name: INTERNAL_API_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: {{ ternary "egress-proxy-dev" "agent-platform-internal" .Values.createDevToken }}
+              key: {{ ternary "internal-token" "token" .Values.createDevToken }}
         readinessProbe:
           httpGet:
             path: /healthz
@@ -69,7 +78,8 @@ spec:
         - name: http
           containerPort: 8084
         readinessProbe:
-          tcpSocket:
+          httpGet:
+            path: /healthz
             port: http
 ---
 apiVersion: v1

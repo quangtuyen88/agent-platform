@@ -10,7 +10,7 @@ import {
   type SessionState,
   type TriggerSource,
 } from "@agent-platform/api-types";
-import { canRaise, decideClass, rankOf } from "@agent-platform/policy";
+import { assertSecretRef, canRaise, decideClass, rankOf } from "@agent-platform/policy";
 
 export interface SessionFilter {
   state?: SessionState;
@@ -32,6 +32,38 @@ export interface SessionStore {
   updateOwner(id: string, ownerId: string): Promise<void>;
   upsertServiceAccount(input: { name: string; maxClass: string }): Promise<Principal>;
   raiseClass(id: string, infoClass: string): Promise<void>;
+  saveIntegration(input: { provider: string; scope: "user" | "shared"; principalId: string; secretRef: string }): Promise<Integration>;
+  listIntegrations(principalId: string): Promise<Integration[]>;
+  deleteIntegration(id: string, principalId: string): Promise<void>;
+  upsertPullRequest(input: { repo: string; number: number; url: string; authorKind: "agent" | "human" | "bot"; merged: boolean }): Promise<StoredPullRequest>;
+  listPullRequests(): Promise<StoredPullRequest[]>;
+  saveUseCase(input: { ownerId: string; name: string; document: string }): Promise<UseCaseDraft>;
+  listUseCases(ownerId: string): Promise<UseCaseDraft[]>;
+}
+
+export interface Integration {
+  id: string;
+  provider: string;
+  scope: "user" | "shared";
+  principalId: string;
+  secretRef: string;
+}
+
+export interface StoredPullRequest {
+  id: string;
+  repo: string;
+  number: number;
+  url: string;
+  authorKind: "agent" | "human" | "bot";
+  createdAt: string;
+  mergedAt: string | null;
+}
+
+export interface UseCaseDraft {
+  id: string;
+  ownerId: string;
+  name: string;
+  document: string;
 }
 
 export interface WorkflowStart {
@@ -190,6 +222,59 @@ export async function raiseSessionClass(store: SessionStore, sessionId: string, 
   return updated;
 }
 
+const agentsByName: Record<string, string> = {
+  "claude-code": "44444444-4444-4444-8444-444444444444",
+  codex: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  openhands: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  "meeting-minutes": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+};
+
+export function agentIdForName(name: string): string | undefined {
+  return agentsByName[name];
+}
+
+export function validateIntegration(input: { provider: string; scope: string; secretRef: string }): {
+  provider: string;
+  scope: "user" | "shared";
+  secretRef: string;
+} {
+  const provider = input.provider.trim();
+  if (!provider || provider.length > 64) throw new InputError("provider is required");
+  if (input.scope !== "user" && input.scope !== "shared") throw new InputError("scope must be user or shared");
+  const secretRef = input.secretRef.trim();
+  if (!secretRef) throw new InputError("secret_ref is required");
+  try {
+    assertSecretRef(secretRef);
+  } catch {
+    throw new InputError("integrations store a secret_ref, not a secret value");
+  }
+  return { provider, scope: input.scope, secretRef };
+}
+
+export async function openTriggeredSession(
+  store: SessionStore,
+  input: { principalName: string; agentName: string; repo: string; task: string; infoClass: string; triggerSource: "schedule" | "event" },
+  workflows: WorkflowStarter,
+): Promise<Session> {
+  const principalName = input.principalName.trim();
+  if (!principalName) throw new InputError("principal name is required");
+  const infoClass = (input.infoClass || "internal").trim().toLowerCase();
+  const source = input.triggerSource === "schedule" ? "schedule" : "event";
+  const principal = await store.upsertServiceAccount({ name: principalName, maxClass: infoClass });
+  return createSession(
+    store,
+    principal,
+    {
+      repo: input.repo,
+      task: input.task,
+      infoClass,
+      triggerSource: source,
+      agentId: agentIdForName(input.agentName),
+    },
+    workflows,
+  );
+}
+
 export function assertNoCredential(value: unknown): void {
   const raw = JSON.stringify(value);
   if (secretPattern.test(raw) || raw.includes("GITHUB_TOKEN") || raw.includes("ANTHROPIC_API_KEY")) {
@@ -202,6 +287,9 @@ export function createMemoryStore(): SessionStore {
   const sessions: Session[] = [];
   const events: SessionEvent[] = [];
   const audits: AuditEvent[] = [];
+  const integrations: Integration[] = [];
+  const pullRequests: StoredPullRequest[] = [];
+  const useCases: UseCaseDraft[] = [];
   let eventId = 1;
   return {
     async insertSession(session) {
@@ -292,6 +380,50 @@ export function createMemoryStore(): SessionStore {
       if (!session) throw new Error("session not found");
       if (rankOf(infoClass) <= rankOf(session.infoClassId)) throw new Error("downgrade refused");
       session.infoClassId = infoClass;
+    },
+    async saveIntegration(input) {
+      const row: Integration = { id: randomUUID(), ...input };
+      integrations.push(row);
+      return row;
+    },
+    async listIntegrations(principalId) {
+      return integrations.filter((item) => item.scope === "shared" || item.principalId === principalId);
+    },
+    async deleteIntegration(id, principalId) {
+      const index = integrations.findIndex((item) => item.id === id && item.principalId === principalId);
+      if (index < 0) throw new InputError("integration not found");
+      integrations.splice(index, 1);
+    },
+    async upsertPullRequest(input) {
+      const existing = pullRequests.find((item) => item.repo === input.repo && item.number === input.number);
+      if (existing) {
+        existing.url = input.url;
+        existing.authorKind = input.authorKind;
+        if (input.merged && !existing.mergedAt) existing.mergedAt = new Date().toISOString();
+        return existing;
+      }
+      const created: StoredPullRequest = {
+        id: randomUUID(),
+        repo: input.repo,
+        number: input.number,
+        url: input.url,
+        authorKind: input.authorKind,
+        createdAt: new Date().toISOString(),
+        mergedAt: input.merged ? new Date().toISOString() : null,
+      };
+      pullRequests.push(created);
+      return created;
+    },
+    async listPullRequests() {
+      return pullRequests;
+    },
+    async saveUseCase(input) {
+      const created: UseCaseDraft = { id: randomUUID(), ...input };
+      useCases.push(created);
+      return created;
+    },
+    async listUseCases(ownerId) {
+      return useCases.filter((item) => item.ownerId === ownerId);
     },
   };
 }

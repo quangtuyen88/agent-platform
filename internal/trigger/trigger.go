@@ -26,6 +26,9 @@ type Trigger struct {
 	Enabled       bool
 	PlatformLogin string
 	SampleEvent   map[string]any
+	Repo          string
+	Task          string
+	InfoClass     string
 }
 
 // Result is one evaluation.

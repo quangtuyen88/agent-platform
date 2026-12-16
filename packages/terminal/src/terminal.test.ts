@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { runTerminalCommand } from "./index.ts";
+import { kubectlExecArgs, runArgv, runTerminalCommand } from "./index.ts";
 
 test("terminal commands are audited and unsafe input is refused", async () => {
   const audits: string[] = [];
@@ -38,4 +38,13 @@ test("terminal commands are audited and unsafe input is refused", async () => {
     },
     async audit() {},
   }));
+});
+
+test("kubectl exec argv targets the session pod and a real process runs", async () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const argv = kubectlExecArgs(id, "sandboxes", "git status");
+  assert.deepEqual(argv.slice(0, 6), ["kubectl", "exec", "-n", "sandboxes", `sb-${id}`, "-c"]);
+  assert.equal(argv.at(-1), "git status");
+  assert.equal(await runArgv(["node", "-e", "process.stdout.write('ran')"]), "ran");
+  assert.throws(() => kubectlExecArgs("../evil", "sandboxes", "pwd"));
 });

@@ -1,5 +1,6 @@
 import { decideClass, routeModel } from "@agent-platform/policy";
-import { errorResponse, getStore, internalOk, isState } from "@/lib/platform";
+import { openTriggeredSession } from "@agent-platform/session";
+import { errorResponse, getStore, internalOk, isState, starter } from "@/lib/platform";
 
 export const runtime = "nodejs";
 
@@ -49,6 +50,35 @@ export async function POST(request: Request, context: { params: Promise<{ path: 
       await store.updateOwner(path[1] ?? "", String(body.ownerId ?? ""));
       await store.appendEvent({ sessionId: path[1] ?? "", kind: "takeover", payload: { ownerId: body.ownerId ?? null } });
       return Response.json({ ok: true });
+    }
+    if (path[0] === "sessions" && path[1] === "open") {
+      const session = await openTriggeredSession(
+        store,
+        {
+          principalName: String(body.principalName ?? ""),
+          agentName: String(body.agentName ?? ""),
+          repo: String(body.repo ?? ""),
+          task: String(body.task ?? ""),
+          infoClass: String(body.infoClass ?? "internal"),
+          triggerSource: body.triggerSource === "schedule" ? "schedule" : "event",
+        },
+        starter(),
+      );
+      return Response.json({ id: session.id }, { status: 201 });
+    }
+    if (path[0] === "pull-requests") {
+      const author = body.authorKind;
+      if (author !== "agent" && author !== "human" && author !== "bot") {
+        return Response.json({ error: "bad author" }, { status: 400 });
+      }
+      const row = await store.upsertPullRequest({
+        repo: String(body.repo ?? ""),
+        number: Number(body.number ?? 0),
+        url: String(body.url ?? ""),
+        authorKind: author,
+        merged: body.merged === true,
+      });
+      return Response.json(row);
     }
     if (path[0] === "sessions" && path[2] === "mirror") {
       const prUrl = stringField(body.prUrl);

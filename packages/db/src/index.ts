@@ -9,7 +9,7 @@ import type {
   SessionEvent,
   SessionState,
 } from "@agent-platform/api-types";
-import type { SessionFilter, SessionStore } from "@agent-platform/session";
+import type { Integration, SessionFilter, SessionStore, StoredPullRequest, UseCaseDraft } from "@agent-platform/session";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -261,6 +261,87 @@ export class PgStore implements SessionStore {
   async raiseClass(id: string, infoClass: string): Promise<void> {
     await this.pool.query("UPDATE sessions SET info_class_id = $2, connection_generation = connection_generation + 1 WHERE id = $1", [id, infoClass]);
   }
+
+  async saveIntegration(input: { provider: string; scope: "user" | "shared"; principalId: string; secretRef: string }): Promise<Integration> {
+    const result = await this.pool.query<{ id: string }>(
+      "INSERT INTO integrations (id, provider, scope, principal_id, secret_ref) VALUES (gen_random_uuid(), $1, $2, $3, $4) RETURNING id",
+      [input.provider, input.scope, input.principalId, input.secretRef],
+    );
+    const id = result.rows[0]?.id;
+    if (!id) throw new Error("integration insert failed");
+    return { id, ...input };
+  }
+
+  async listIntegrations(principalId: string): Promise<Integration[]> {
+    const result = await this.pool.query<{ id: string; provider: string; scope: "user" | "shared"; principal_id: string; secret_ref: string }>(
+      "SELECT id, provider, scope, principal_id, secret_ref FROM integrations WHERE scope = 'shared' OR principal_id = $1 ORDER BY created_at",
+      [principalId],
+    );
+    return result.rows.map((row) => ({
+      id: row.id,
+      provider: row.provider,
+      scope: row.scope,
+      principalId: row.principal_id,
+      secretRef: row.secret_ref,
+    }));
+  }
+
+  async deleteIntegration(id: string, principalId: string): Promise<void> {
+    const result = await this.pool.query("DELETE FROM integrations WHERE id = $1 AND principal_id = $2", [id, principalId]);
+    if (result.rowCount === 0) throw new Error("integration not found");
+  }
+
+  async upsertPullRequest(input: { repo: string; number: number; url: string; authorKind: "agent" | "human" | "bot"; merged: boolean }): Promise<StoredPullRequest> {
+    const result = await this.pool.query<{ id: string; repo: string; number: number; url: string; author_kind: "agent" | "human" | "bot"; created_at: Date; merged_at: Date | null }>(
+      `INSERT INTO pull_requests (id, repo, number, url, author_kind, merged_at)
+       VALUES (gen_random_uuid(), $1, $2, $3, $4, CASE WHEN $5 THEN now() ELSE NULL END)
+       ON CONFLICT (repo, number) DO UPDATE SET
+         url = EXCLUDED.url,
+         author_kind = EXCLUDED.author_kind,
+         merged_at = CASE WHEN $5 THEN COALESCE(pull_requests.merged_at, now()) ELSE pull_requests.merged_at END
+       RETURNING id, repo, number, url, author_kind, created_at, merged_at`,
+      [input.repo, input.number, input.url, input.authorKind, input.merged],
+    );
+    return mapPullRequest(result.rows[0]);
+  }
+
+  async listPullRequests(): Promise<StoredPullRequest[]> {
+    const result = await this.pool.query<{ id: string; repo: string; number: number; url: string; author_kind: "agent" | "human" | "bot"; created_at: Date; merged_at: Date | null }>(
+      "SELECT id, repo, number, url, author_kind, created_at, merged_at FROM pull_requests ORDER BY created_at",
+    );
+    return result.rows.map((row) => mapPullRequest(row));
+  }
+
+  async saveUseCase(input: { ownerId: string; name: string; document: string }): Promise<UseCaseDraft> {
+    const result = await this.pool.query<{ id: string }>(
+      "INSERT INTO usecase_drafts (id, owner_id, name, document) VALUES (gen_random_uuid(), $1, $2, $3) RETURNING id",
+      [input.ownerId, input.name, input.document],
+    );
+    const id = result.rows[0]?.id;
+    if (!id) throw new Error("use case insert failed");
+    return { id, ...input };
+  }
+
+  async listUseCases(ownerId: string): Promise<UseCaseDraft[]> {
+    const result = await this.pool.query<{ id: string; owner_id: string; name: string; document: string }>(
+      "SELECT id, owner_id, name, document FROM usecase_drafts WHERE owner_id = $1 ORDER BY created_at",
+      [ownerId],
+    );
+    return result.rows.map((row) => ({ id: row.id, ownerId: row.owner_id, name: row.name, document: row.document }));
+  }
+}
+
+function mapPullRequest(row: { id: string; repo: string; number: number; url: string; author_kind: "agent" | "human" | "bot"; created_at: Date; merged_at: Date | null } | undefined): StoredPullRequest {
+  if (!row) throw new Error("pull request missing");
+  return {
+    id: row.id,
+    repo: row.repo,
+    number: row.number,
+    url: row.url,
+    authorKind: row.author_kind,
+    createdAt: row.created_at.toISOString(),
+    mergedAt: row.merged_at ? row.merged_at.toISOString() : null,
+  };
 }
 
 function mapPrincipal(

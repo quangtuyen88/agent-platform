@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { proxyPreview } from "./index.ts";
+import { proxyPreview, sandboxPreviewBase } from "./index.ts";
 
 test("preview proxy stays on the session upstream", async () => {
   let seen = "";
@@ -15,4 +15,7 @@ test("preview proxy stays on the session upstream", async () => {
   assert.equal(seen, "http://preview.internal/app");
   assert.equal(result.body, "hello");
   await assert.rejects(() => proxyPreview({ baseUrl: "http://preview.internal", path: "/../secret" }));
+  const id = "11111111-1111-4111-8111-111111111111";
+  assert.equal(sandboxPreviewBase(id), `http://sb-${id}.sandboxes.svc.cluster.local:3000`);
+  assert.throws(() => sandboxPreviewBase("not-a-session"));
 });

@@ -5,6 +5,8 @@ const nextConfig: NextConfig = {
   agentRules: false,
   transpilePackages: [
     "@agent-platform/api-types",
+    "@agent-platform/changes",
+    "@agent-platform/usecase-builder",
     "@agent-platform/db",
     "@agent-platform/kpi",
     "@agent-platform/oidc",

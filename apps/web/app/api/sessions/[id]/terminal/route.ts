@@ -1,6 +1,6 @@
 import { canViewSession } from "@agent-platform/policy";
 import { actor, errorResponse, getStore } from "@/lib/platform";
-import { runTerminalCommand } from "@agent-platform/terminal";
+import { kubectlExecArgs, runArgv, runTerminalCommand } from "@agent-platform/terminal";
 
 export const runtime = "nodejs";
 
@@ -19,7 +19,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       canView: canViewSession(session.infoClassId, principal),
       async exec(sessionId, command) {
         if (process.env.KUBE_EXEC === "1") {
-          return `kubectl exec is not invoked from the web process for ${sessionId}; the audited command was accepted`;
+          return runArgv(kubectlExecArgs(sessionId, process.env.SANDBOX_NAMESPACE ?? "sandboxes", command));
         }
         return `$ ${command}`;
       },

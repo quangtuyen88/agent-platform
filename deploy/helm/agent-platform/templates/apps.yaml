@@ -35,6 +35,16 @@ spec:
               key: {{ ternary "internal-token" "token" .Values.createDevToken }}
         - name: TEMPORAL_ADDRESS
           value: {{ .Values.temporal.address | quote }}
+        - name: KUBE_EXEC
+          value: {{ .Values.terminal.kubeExec | default "0" | quote }}
+        - name: SANDBOX_NAMESPACE
+          value: {{ .Values.sandboxNamespace | quote }}
+        - name: PREVIEW_PORT
+          value: {{ .Values.preview.port | default "3000" | quote }}
+        - name: TRIGGER_ENGINE_URL
+          value: {{ .Values.triggerEngine.url | default "" | quote }}
+        - name: PROMETHEUS_URL
+          value: {{ .Values.prometheus.url | default "" | quote }}
         - name: OIDC_ISSUER
           value: {{ .Values.ingress.host | printf "https://%s" | quote }}
         readinessProbe:

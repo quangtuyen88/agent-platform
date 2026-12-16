@@ -1,4 +1,5 @@
 name: alert-patrol
+repo: acme/ops
 agent: openhands
 principal: sa:alert-patrol
 env_profile: light
